@@ -78,13 +78,14 @@ class Enlace:
         self.lock = threading.Lock()        # una orden remota a la vez
         self.activo = False
         self.tunel = None
+        self.servidor = None
 
     # ------------------------------------------------------------ arranque
     def iniciar(self):
         try:
-            servidor = ThreadingHTTPServer(("0.0.0.0", PUERTO), self._manejador())
-            servidor.daemon_threads = True
-            threading.Thread(target=servidor.serve_forever, daemon=True).start()
+            self.servidor = ThreadingHTTPServer(("0.0.0.0", PUERTO), self._manejador())
+            self.servidor.daemon_threads = True
+            threading.Thread(target=self.servidor.serve_forever, daemon=True).start()
             threading.Thread(target=self._responder_descubrimiento, daemon=True).start()
             self.activo = True
             log.info("Enlace con el celular activo en %s:%s", ip_local(), PUERTO)
@@ -93,6 +94,22 @@ class Enlace:
                 self.tunel.iniciar()
         except OSError as e:
             log.error("No pude abrir el enlace con el celular (puerto %s): %s", PUERTO, e)
+
+    def detener(self):
+        """Cierra el servidor y el túnel (si no, cloudflared queda vivo ocupando ~35 MB)."""
+        self.activo = False
+        try:
+            if self.tunel:
+                self.tunel.detener()
+        except Exception:
+            pass
+        try:
+            if self.servidor:
+                self.servidor.shutdown()
+                self.servidor.server_close()
+        except Exception:
+            pass
+        self.servidor = None
 
     def nuevo_pin(self):
         """Código de vinculación (válido 5 min). Sirve en la misma WiFi y también por internet."""

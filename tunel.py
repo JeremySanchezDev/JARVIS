@@ -67,6 +67,7 @@ class Tunel:
         self.url = None
         self.proceso = None
         self.activo = False
+        self.parar = False
         self.canal = Almacen("canal.json", {})
         if not self.canal.datos.get("id"):
             self.canal.datos = {"id": secrets.token_hex(16), "clave": base64.b64encode(secrets.token_bytes(32)).decode()}
@@ -112,19 +113,41 @@ class Tunel:
                 self.progreso(None, "")
 
     def iniciar(self):
+        self._matar_huerfanos()
         threading.Thread(target=self._vigilar, daemon=True).start()
+
+    def _matar_huerfanos(self):
+        """Cierra cloudflared que quedaron vivos de ejecuciones anteriores (cada uno ocupa ~35 MB)."""
+        try:
+            import psutil
+            propio = (self.ejecutable() or "").lower()
+            if not propio:
+                return
+            for p in psutil.process_iter(["name", "exe"]):
+                try:
+                    if (p.info.get("name") or "").lower() == "cloudflared.exe" and \
+                       (p.info.get("exe") or "").lower() == propio:
+                        p.kill()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _vigilar(self):
         espera = 5
-        while True:
+        while not self.parar:
             exe = self.ejecutable() or (self.descargar() if ES_WINDOWS else None)
             if not exe:
                 log.warning("Acceso remoto no disponible (falta cloudflared)")
                 return
             self.activo = True
             inicio = time.time()
+            if self.parar:
+                break
             self._ejecutar(exe)
             self.url = None
+            if self.parar:
+                break
             # si se cayó, se reintenta con espera creciente (máx. 5 min)
             espera = 5 if time.time() - inicio > 600 else min(espera * 2, 300)
             log.warning("El túnel se cerró; reintento en %s s", espera)
@@ -167,8 +190,14 @@ class Tunel:
         threading.Thread(target=publicar, args=(tema_de(c), datos, clave_de(c)), daemon=True).start()
 
     def detener(self):
+        self.parar = True
         try:
             if self.proceso and self.proceso.poll() is None:
                 self.proceso.terminate()
+                try:
+                    self.proceso.wait(timeout=3)
+                except Exception:
+                    self.proceso.kill()
         except Exception:
             pass
+        self.proceso = None

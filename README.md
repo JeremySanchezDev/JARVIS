@@ -40,7 +40,7 @@
 |---|---|
 | 🎙️ **Activación por voz** | "Jarvis, …", doble aplauso 👏👏, `Ctrl+Alt+J` o clic en el reactor |
 | ☁️ **Cerebro en la nube** | Groq con el mejor modelo de tu cuenta (p. ej. GPT-OSS 120B): responde en menos de 1 s, gratis |
-| 🎮 **Cero impacto al jugar** | No usa GPU; JARVIS ocupa ~200 MB de RAM |
+| 🎮 **Cero impacto al jugar** | No usa GPU; JARVIS ocupa ~100 MB de RAM |
 | 🔁 **Respaldo automático** | Groq grande → Groq rápido → Google Gemini, sin que lo notes |
 | 🧭 **Elige modelos solo** | Consulta qué modelos tiene tu cuenta y usa el mejor disponible |
 | 🗣️ **Voz neural** | Jorge (Microsoft) gratis e ilimitada; opcional ElevenLabs con voces británicas de mayordomo |

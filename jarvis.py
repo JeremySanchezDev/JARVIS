@@ -8,6 +8,11 @@ Se activa diciendo "Jarvis ...", aplaudiendo dos veces, con Ctrl+Alt+J o haciend
 """
 import os, re, sys, time, random, socket, datetime, threading, webbrowser
 
+# Antes de que numpy cargue su OpenBLAS: sin esto, cada hilo de OpenBLAS reserva memoria
+# (el commit privado pasaba de ~65 MB a ~550 MB). Solo usamos numpy para audio, no para cálculo.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 from config import (VERSION, ICONO, DATOS, ES_WINDOWS, Almacen, cargar_config, guardar_config, ruta, normalizar, log)
 from cerebro import Cerebro
 from habilidades import Habilidades, DIAS, MESES, hora_hablada, ventana_activa
@@ -714,6 +719,10 @@ class Jarvis:
         if despedirse:
             self.decir(f"Desconectando sistemas. Hasta pronto, {self.trato}.")
         self.ejecutando = False
+        try:
+            self.enlace.detener()
+        except Exception:
+            pass
         try:
             if self.bandeja:
                 self.bandeja.stop()

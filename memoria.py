@@ -164,7 +164,7 @@ class Memoria:
         texto = json.dumps(acciones, ensure_ascii=False, sort_keys=True)
         fila = self._ejecutar("SELECT * FROM patrones WHERE frase=?", (clave,), uno=True)
         if fila and fila["acciones"] == texto:
-            self._ejecutar("UPDATE patrones SET veces=veces+1, ultima=?, respuesta=? WHERE frase=?",
+            self._ejecutar("UPDATE patrones SET veces=veces+1, activo=1, ultima=?, respuesta=? WHERE frase=?",
                            (ahora(), respuesta or fila["respuesta"], clave))
             veces = fila["veces"] + 1
         else:

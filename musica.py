@@ -93,29 +93,38 @@ def _buscar_y_dar_play(consulta, bajar=False):
         anterior = pyperclip.paste()
     except Exception:
         anterior = ""
-    pyperclip.copy(consulta)
-    pyautogui.hotkey("ctrl", "k")            # búsqueda rápida de Spotify
-    time.sleep(0.7)
-    pyautogui.hotkey("ctrl", "a")
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(1.8)                          # espera los resultados
-    if bajar:
-        pyautogui.press("down")
-        time.sleep(0.2)
-    pyautogui.press("enter")
-    time.sleep(0.2)
     try:
-        pyperclip.copy(anterior or "")
-    except Exception:
-        pass
+        pyperclip.copy(consulta)
+        pyautogui.hotkey("ctrl", "k")            # búsqueda rápida de Spotify
+        time.sleep(0.7)
+        pyautogui.hotkey("ctrl", "a")
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(1.8)                          # espera los resultados
+        if bajar:
+            pyautogui.press("down")
+            time.sleep(0.2)
+        pyautogui.press("enter")
+        time.sleep(0.2)
+    finally:
+        try:
+            pyperclip.copy(anterior or "")
+        except Exception:
+            pass
 
 
-def _esperar_cancion(antes, segundos=4.5):
+def _coincide(titulo, consulta):
+    from config import normalizar
+    t, c = normalizar(titulo), normalizar(consulta)
+    palabras = [p for p in c.split() if len(p) >= 3]
+    return bool(palabras) and any(p in t for p in palabras)
+
+
+def _esperar_cancion(antes, consulta="", segundos=4.5):
     fin = time.time() + segundos
     while time.time() < fin:
         time.sleep(0.5)
         t = titulo()
-        if sonando(t) and t != antes:
+        if sonando(t) and (t != antes or _coincide(t, consulta)):
             return t
     return None
 
@@ -137,6 +146,7 @@ def reproducir(consulta):
         return None
     if recien_abierto:
         time.sleep(3.5)                      # deja que cargue la interfaz
+        p = principal() or p
     antes = p[1] if sonando(p[1]) else ""
 
     def intentos():
@@ -153,7 +163,7 @@ def reproducir(consulta):
             log.info("Spotify no pasó al frente; no tecleo nada")
             return ""
         _buscar_y_dar_play(q, bajar)
-        t = _esperar_cancion(antes)
+        t = _esperar_cancion(antes, q)
         if t:
             log.info("Spotify: sonando %s", t)
             return t

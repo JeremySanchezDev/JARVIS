@@ -156,29 +156,49 @@ class Tunel:
     def _ejecutar(self, exe):
         cmd = [exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.puerto}"]
         try:
-            self.proceso = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                            encoding="utf-8", errors="ignore", creationflags=SIN_VENTANA)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    encoding="utf-8", errors="ignore", creationflags=SIN_VENTANA)
         except Exception as e:
             log.error("No pude iniciar cloudflared: %s", e)
             time.sleep(30)
             return
-        for linea in self.proceso.stdout:
-            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", linea)
-            if m and m.group(0) != self.url:
-                self.url = m.group(0)
-                log.info("Acceso remoto listo: %s", self.url)
-                threading.Thread(target=self._publicar_periodicamente, args=(self.url,), daemon=True).start()
+        self.proceso = proc
+        try:
+            if self.parar:
+                proc.terminate()
                 try:
-                    self.al_cambiar(self.url)
+                    proc.wait(timeout=3)
                 except Exception:
-                    pass
-        self.proceso.wait()
+                    proc.kill()
+                return
+            for linea in proc.stdout:
+                m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", linea)
+                if m and m.group(0) != self.url:
+                    self.url = m.group(0)
+                    log.info("Acceso remoto listo: %s", self.url)
+                    threading.Thread(target=self._publicar_periodicamente, args=(self.url,), daemon=True).start()
+                    try:
+                        self.al_cambiar(self.url)
+                    except Exception:
+                        pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+        finally:
+            if self.proceso is proc:
+                self.proceso = None
 
     def _publicar_periodicamente(self, url):
         """ntfy guarda los mensajes 12 h: se vuelve a publicar cada 6 h mientras la dirección no cambie."""
         while self.url == url:
-            publicar(tema_de(self.canal_id), {"url": url, "t": int(time.time())}, self.canal_clave)
-            for _ in range(6 * 360):
+            try:
+                ok = publicar(tema_de(self.canal_id), {"url": url, "t": int(time.time())}, self.canal_clave)
+            except Exception as e:
+                log.warning("No pude publicar la dirección del túnel: %s", e)
+                ok = False
+            espera = 6 * 360 if ok else 60      # si falla (sin red al arrancar), reintentar en un minuto
+            for _ in range(espera // 10):
                 if self.url != url:
                     return
                 time.sleep(10)
@@ -191,13 +211,13 @@ class Tunel:
 
     def detener(self):
         self.parar = True
+        proc = self.proceso
         try:
-            if self.proceso and self.proceso.poll() is None:
-                self.proceso.terminate()
+            if proc and proc.poll() is None:
+                proc.terminate()
                 try:
-                    self.proceso.wait(timeout=3)
+                    proc.wait(timeout=3)
                 except Exception:
-                    self.proceso.kill()
+                    proc.kill()
         except Exception:
             pass
-        self.proceso = None

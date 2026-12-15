@@ -145,14 +145,18 @@ class Cerebro:
     def recargar_entrenamiento(self):
         msgs, nube = [], []
         todos = cargar_entrenamiento()
-        for i, e in enumerate(todos):
+        for e in todos:
             try:
-                par = [{"role": "user", "content": e["usuario"]},
-                       {"role": "assistant", "content": json.dumps(e["jarvis"], ensure_ascii=False)}]
+                usuario, jarvis = e["usuario"], e["jarvis"]
+                if not isinstance(usuario, str) or not isinstance(jarvis, dict):
+                    continue
+                par = [{"role": "user", "content": usuario},
+                       {"role": "assistant", "content": json.dumps(jarvis, ensure_ascii=False)}]
+                en_nube = usuario in EJEMPLOS_NUBE or e.get("propio") or usuario.startswith("RESULTADOS")
             except Exception:
                 continue
             msgs += par
-            if e["usuario"] in EJEMPLOS_NUBE or e.get("propio") or e["usuario"].startswith("RESULTADOS"):
+            if en_nube:
                 nube += par
         self.ejemplos = msgs
         self.ejemplos_nube = nube
@@ -389,7 +393,7 @@ class Cerebro:
 
     # ------------------------------------------------------------ oído preciso (Whisper en Groq)
     ALUCINACIONES = ("gracias por ver", "subtitulos", "suscribete", "amara.org", "gracias por su atencion",
-                     "hasta la proxima", "musica de fondo", "¡gracias!")
+                     "hasta la proxima", "musica de fondo")
 
     def modelo_whisper(self):
         if self.motor != "groq":
@@ -425,7 +429,15 @@ class Cerebro:
                 return None
             texto = (r.json().get("text") or "").strip()
             from config import normalizar
-            if not texto or any(a in normalizar(texto) for a in map(normalizar, self.ALUCINACIONES)):
+            norm = normalizar(texto)
+            for aluc in self.ALUCINACIONES:
+                a = normalizar(aluc)
+                if a == "amara.org":
+                    if a in norm:
+                        return ""
+                elif norm == a or norm.startswith(a + " "):
+                    return ""
+            if not texto:
                 return ""
             return texto
         except requests.RequestException as e:

@@ -75,6 +75,7 @@ class Enlace:
         self.pin_vence = 0.0
         self.fallos = 0
         self.bloqueado_hasta = 0.0
+        self.pin_lock = threading.Lock()     # protege el PIN y el contador de intentos
         self.lock = threading.Lock()        # una orden remota a la vez
         self.activo = False
         self.tunel = None
@@ -89,11 +90,22 @@ class Enlace:
             threading.Thread(target=self._responder_descubrimiento, daemon=True).start()
             self.activo = True
             log.info("Enlace con el celular activo en %s:%s", ip_local(), PUERTO)
-            if self.n.cfg.get("acceso_remoto", True):
-                self.tunel = tun.Tunel(PUERTO, al_cambiar=self._url_nueva, progreso=self.n.hud.progreso)
-                self.tunel.iniciar()
+            self.aplicar_acceso_remoto()
         except OSError as e:
             log.error("No pude abrir el enlace con el celular (puerto %s): %s", PUERTO, e)
+
+    def aplicar_acceso_remoto(self):
+        """Enciende o apaga el túnel de Cloudflare según la configuración (sin reiniciar JARVIS)."""
+        quiere = bool(self.n.cfg.get("acceso_remoto", True))
+        if quiere and self.tunel is None and self.activo:
+            self.tunel = tun.Tunel(PUERTO, al_cambiar=self._url_nueva, progreso=self.n.hud.progreso)
+            self.tunel.iniciar()
+        elif not quiere and self.tunel is not None:
+            try:
+                self.tunel.detener()
+            except Exception:
+                pass
+            self.tunel = None
 
     def detener(self):
         """Cierra el servidor y el túnel (si no, cloudflared queda vivo ocupando ~35 MB)."""
@@ -103,6 +115,7 @@ class Enlace:
                 self.tunel.detener()
         except Exception:
             pass
+        self.tunel = None
         try:
             if self.servidor:
                 self.servidor.shutdown()
@@ -113,9 +126,10 @@ class Enlace:
 
     def nuevo_pin(self):
         """Código de vinculación (válido 5 min). Sirve en la misma WiFi y también por internet."""
-        self.pin = tun.codigo_nuevo()
-        self.pin_vence = time.time() + PIN_MINUTOS * 60
-        self.fallos = 0
+        with self.pin_lock:
+            self.pin = tun.codigo_nuevo()
+            self.pin_vence = time.time() + PIN_MINUTOS * 60
+            self.fallos = 0
         self._anunciar_codigo()
         return self.pin
 
@@ -123,8 +137,10 @@ class Enlace:
         return {"ip": ip_local(), "puerto": PUERTO, "pc": socket.gethostname()}
 
     def _anunciar_codigo(self):
-        if self.tunel and self.pin and time.time() < self.pin_vence:
-            self.tunel.anunciar_codigo(self.pin, self._datos_conexion())
+        with self.pin_lock:
+            pin, vence = self.pin, self.pin_vence
+        if self.tunel and pin and time.time() < vence:
+            self.tunel.anunciar_codigo(pin, self._datos_conexion())
 
     def _url_nueva(self, url):
         self._anunciar_codigo()          # si estabas vinculando, el celular recibe la dirección nueva
@@ -153,21 +169,25 @@ class Enlace:
     # ------------------------------------------------------------ lógica
     def emparejar(self, pin, dispositivo):
         ahora = time.time()
-        if ahora < self.bloqueado_hasta:
-            return 429, {"error": "Demasiados intentos. Espera unos minutos."}
-        if not self.pin or ahora > self.pin_vence:
-            return 403, {"error": "En la PC: clic derecho en el reactor → Conectar celular, para ver el PIN."}
-        if not secrets.compare_digest(tun.normalizar_codigo(pin), tun.normalizar_codigo(self.pin)):
-            self.fallos += 1
-            if self.fallos >= 5:
-                self.bloqueado_hasta = ahora + 300
-                self.pin = None
-            return 403, {"error": "PIN incorrecto."}
-        token = secrets.token_urlsafe(32)
-        nombre = (dispositivo or "Celular")[:60]
-        self.dispositivos.datos[token] = {"nombre": nombre, "desde": datetime.datetime.now().isoformat(timespec="seconds")}
-        self.dispositivos.guardar()
-        self.pin = None
+        pin, dispositivo = str(pin or ""), str(dispositivo or "Celular")
+        with self.pin_lock:
+            if ahora < self.bloqueado_hasta:
+                return 429, {"error": "Demasiados intentos. Espera unos minutos."}
+            if not self.pin or ahora > self.pin_vence:
+                return 403, {"error": "En la PC: clic derecho en el reactor → Conectar celular, para ver el PIN."}
+            if not secrets.compare_digest(tun.normalizar_codigo(pin), tun.normalizar_codigo(self.pin)):
+                self.fallos += 1
+                if self.fallos >= 5:
+                    self.bloqueado_hasta = ahora + 300
+                    self.pin = None
+                return 403, {"error": "PIN incorrecto."}
+            token = secrets.token_urlsafe(32)
+            nombre = (dispositivo or "Celular")[:60]
+            with self.dispositivos.lock:
+                self.dispositivos.datos[token] = {"nombre": nombre,
+                                                  "desde": datetime.datetime.now().isoformat(timespec="seconds")}
+                self.dispositivos.guardar()
+            self.pin = None
         cfg = self.n.cfg
         respuesta = {"token": token, "version": VERSION, "trato": cfg.get("trato", "señor"), **self._datos_conexion()}
         if self.tunel:
@@ -182,12 +202,16 @@ class Enlace:
         return 200, respuesta
 
     def desvincular_todos(self):
-        self.dispositivos.datos.clear()
-        self.dispositivos.guardar()
+        with self.dispositivos.lock:
+            self.dispositivos.datos.clear()
+            self.dispositivos.guardar()
 
     def autorizado(self, cabecera):
         token = (cabecera or "").removeprefix("Bearer ").strip()
-        return bool(token) and token in self.dispositivos.datos
+        if not token:
+            return False
+        with self.dispositivos.lock:
+            return token in self.dispositivos.datos
 
     def ejecutar_remoto(self, funcion, hablar_en_pc=False, confirmado=False):
         with self.lock:
@@ -266,13 +290,17 @@ class Enlace:
                 self.wfile.write(cuerpo)
 
             def _leer(self):
-                largo = int(self.headers.get("Content-Length") or 0)
-                if largo > 1_000_000:
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    return {}
+                if largo <= 0 or largo > 1_000_000:
                     return {}
                 try:
-                    return json.loads(self.rfile.read(largo) or b"{}")
+                    datos = json.loads(self.rfile.read(largo) or b"{}")
                 except Exception:
                     return {}
+                return datos if isinstance(datos, dict) else {}
 
             def do_GET(self):
                 url = urlparse(self.path)
@@ -306,7 +334,11 @@ class Enlace:
                 url = urlparse(self.path)
                 d = self._leer()
                 if url.path == "/api/emparejar":
-                    return self._json(*enlace.emparejar(d.get("pin", ""), d.get("dispositivo", "")))
+                    try:
+                        return self._json(*enlace.emparejar(d.get("pin", ""), d.get("dispositivo", "")))
+                    except Exception as e:
+                        log.exception("Error emparejando")
+                        return self._json(500, {"error": str(e)})
                 if not enlace.autorizado(self.headers.get("Authorization")):
                     return self._json(401, {"error": "Este celular no está vinculado."})
                 n = enlace.n
@@ -316,17 +348,28 @@ class Enlace:
                         if not texto:
                             return self._json(400, {"error": "Orden vacía"})
                         n.hud.registrar("CELULAR", texto)
-                        r = enlace.ejecutar_remoto(lambda: n.procesar(texto, origen="celular"),
-                                                   bool(d.get("hablar_en_pc")), bool(d.get("confirmado")))
+                        resultado = {}
+
+                        def hacer_orden():
+                            resultado["valor"] = n.procesar(texto, origen="celular")
+                        r = enlace.ejecutar_remoto(hacer_orden, bool(d.get("hablar_en_pc")), bool(d.get("confirmado")))
+                        if resultado.get("valor") == "salir":
+                            threading.Thread(target=lambda: (time.sleep(0.5), n.apagar(despedirse=False)),
+                                             daemon=True).start()
                         return self._json(200, r)
                     if url.path == "/api/accion":
                         accion = {k: v for k, v in d.items() if k not in ("confirmado", "hablar_en_pc")}
+                        resultado = {}
 
                         def hacer():
                             clase, texto = n.hab.ejecutar(accion)
+                            resultado["clase"] = clase
                             if clase in ("decir", "info") and texto:
                                 n.decir(texto.split("] ", 1)[-1] if texto.startswith("[") else texto)
                         r = enlace.ejecutar_remoto(hacer, bool(d.get("hablar_en_pc")), bool(d.get("confirmado")))
+                        if resultado.get("clase") == "salir":
+                            threading.Thread(target=lambda: (time.sleep(0.5), n.apagar(despedirse=False)),
+                                             daemon=True).start()
                         return self._json(200, r)
                     if url.path == "/api/voz":
                         texto = str(d.get("texto", "")).strip()[:1200]

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
  ╦╔═╗╦═╗╦  ╦╦╔═╗
- ║╠═╣╠╦╝╚╗╔╝║╚═╗   J.A.R.V.I.S. 2.0 — Asistente de voz para Windows
+ ║╠═╣╠╦╝╚╗╔╝║╚═╗   J.A.R.V.I.S. — Asistente de voz para Windows
 ╚╝╩ ╩╩╚═ ╚╝ ╩╚═╝   Cerebro en la nube (Groq, gratis) · Voz neural · HUD holográfico
 
 Se activa diciendo "Jarvis ...", aplaudiendo dos veces, con Ctrl+Alt+J o haciendo clic en el reactor.
@@ -60,6 +60,7 @@ class Jarvis:
         self.alm_listas = Almacen("listas.json", {"notas": [], "tareas": [], "compras": []})
         self.alm_recordatorios = Almacen("recordatorios.json", [])
         self.activar_evt = threading.Event()
+        self._clave_lock = threading.Lock()
         self.silencio = False
         self.ejecutando = True
         self.cargando_cerebro = True
@@ -166,6 +167,14 @@ class Jarvis:
             self.cargando_cerebro = False
 
     def _conectar_groq(self, forzar_dialogo=False):
+        if not self._clave_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._conectar_groq_impl(forzar_dialogo)
+        finally:
+            self._clave_lock.release()
+
+    def _conectar_groq_impl(self, forzar_dialogo=False):
         """Conecta el cerebro en la nube. Si no hay clave (o no sirve), muestra la ventana para pegarla."""
         ok, msg = (False, "") if forzar_dialogo else self.cerebro.preparar_nube()
         pidio = False
@@ -198,6 +207,14 @@ class Jarvis:
         return ok
 
     def _conectar_gemini(self, forzar_dialogo=False):
+        if not self._clave_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._conectar_gemini_impl(forzar_dialogo)
+        finally:
+            self._clave_lock.release()
+
+    def _conectar_gemini_impl(self, forzar_dialogo=False):
         """Gemini es opcional: respaldo automático de Groq y visión de pantalla. Se ofrece una sola vez."""
         ok, msg = (False, "") if forzar_dialogo else self.cerebro.preparar_gemini()
         if ok:
@@ -233,7 +250,7 @@ class Jarvis:
         pin = self.enlace.nuevo_pin()
         self.hud.mostrar_pin(pin, servidor.ip_local(), servidor.PUERTO, servidor.PIN_MINUTOS, self.enlace.url_remota)
         if decirlo:
-            self.decir(f"Abra la app JARVIS en su celular y escriba el código que aparece en pantalla.")
+            self.decir("Abra la app JARVIS en su celular y escriba el código que aparece en pantalla.")
 
     def desvincular_celulares(self):
         self.enlace.desvincular_todos()
@@ -309,10 +326,23 @@ class Jarvis:
             return ("decir", "De acuerdo, lo dejamos para después.")
         self.decir(f"Descargando la versión {info['version']}. Volveré en un momento, {self.trato}.")
         try:
-            actualizador.instalar(info, progreso=self.hud.progreso)
+            actualizador.instalar(info, progreso=self.hud.progreso, antes_de_salir=self._cerrar_para_actualizar)
         except Exception as e:
             log.error("Falló la actualización: %s", e)
             return ("decir", "No pude descargar la actualización. Inténtelo más tarde.")
+
+    def _cerrar_para_actualizar(self):
+        """Antes de que el instalador reemplace archivos: cerrar enlace/túnel y bandeja."""
+        self.ejecutando = False
+        try:
+            self.enlace.detener()
+        except Exception:
+            pass
+        try:
+            if self.bandeja:
+                self.bandeja.stop()
+        except Exception:
+            pass
 
     # ================================================================ centro de control
     def abrir_centro_control(self):
@@ -323,6 +353,10 @@ class Jarvis:
         """Aplica lo que cambió en el Centro de control sin reiniciar."""
         arranque.activar() if self.cfg.get("iniciar_con_windows", True) else arranque.desactivar()
         self.hud.mostrar_orbe(self.cfg.get("mostrar_orbe", True))
+        try:
+            self.enlace.aplicar_acceso_remoto()
+        except Exception as e:
+            log.warning("No pude aplicar el acceso remoto: %s", e)
         self.hud.registrar("JARVIS", "Configuración aplicada.")
 
     def alternar_inicio_windows(self):
@@ -685,8 +719,11 @@ class Jarvis:
     # ================================================================ controles
     def _doble_aplauso(self):
         self.hud.aplauso("doble")
-        if not self.hud.probando_aplausos:      # en la prueba de aplausos solo se muestra, no se activa
-            self.activar()
+        if self.hud.probando_aplausos:          # en la prueba de aplausos solo se muestra, no se activa
+            return
+        if self.en_conversacion:                # ya está escuchando/hablando: no hace falta reactivarlo
+            return
+        self.activar()
 
     def activar(self):
         if self.voz and self.voz.hablando:

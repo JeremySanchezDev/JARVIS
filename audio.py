@@ -16,8 +16,8 @@ def listar_microfonos():
     En Windows se abren por MME (acepta 16 kHz y convierte solo), pero MME corta los nombres a 31 letras;
     para mostrarlos se busca el nombre completo en WASAPI.
     """
-    sd = _sd()
     try:
+        sd = _sd()
         dispositivos = sd.query_devices()
         apis = sd.query_hostapis()
     except Exception as e:
@@ -43,8 +43,8 @@ def indice_microfono(nombre):
     """Índice del micrófono guardado, o None para el predeterminado (o si ya no está conectado)."""
     if not nombre:
         return None
-    sd = _sd()
     try:
+        sd = _sd()
         api_base = sd.default.hostapi if sd.default.hostapi is not None and sd.default.hostapi >= 0 else 0
         for i, d in enumerate(sd.query_devices()):
             if d["max_input_channels"] > 0 and d["hostapi"] == api_base and d["name"] == nombre:

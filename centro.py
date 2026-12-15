@@ -262,25 +262,37 @@ class CentroControl:
         resultado = {}
 
         def consultar():
-            from voz import creditos_elevenlabs
-            resultado.update(creditos_elevenlabs(clave))
+            try:
+                from voz import creditos_elevenlabs
+                resultado.update(creditos_elevenlabs(clave))
+            except Exception as e:
+                resultado.update({"ok": False, "error": f"No pude comprobar la clave ({e.__class__.__name__})."})
 
         def mostrar():
+            try:
+                if not self.creditos.winfo_exists():
+                    return
+            except Exception:
+                return
             if not resultado:
                 self.d.after(300, mostrar)
-                return
-            if not self.creditos.winfo_exists():
                 return
             if not resultado.get("ok"):
                 self.creditos.config(text="✗ " + resultado.get("error", "No pude comprobar la clave."), fg="#ff6b6b")
             elif resultado.get("limite"):
-                quedan = max(0, resultado["limite"] - resultado["usados"])
-                self.creditos.config(text=f"✓ Clave válida · quedan {quedan:,} de {resultado['limite']:,} caracteres este mes"
+                try:
+                    limite, usados = int(resultado["limite"]), int(resultado["usados"])
+                except (TypeError, ValueError):
+                    self.creditos.config(text="✓ Clave válida", fg="#29ffd8")
+                    return
+                quedan = max(0, limite - usados)
+                self.creditos.config(text=f"✓ Clave válida · quedan {quedan:,} de {limite:,} caracteres este mes"
                                      .replace(",", " "), fg="#29ffd8")
             else:
                 self.creditos.config(text="✓ Clave válida", fg="#29ffd8")
         self.creditos.config(text="Comprobando la clave de ElevenLabs...", fg=TENUE)
-        threading.Thread(target=consultar, daemon=True).start()
+        hilo = threading.Thread(target=consultar, daemon=True)
+        hilo.start()
         self.d.after(300, mostrar)
 
     def _probar_voz(self):
@@ -360,7 +372,9 @@ class CentroControl:
         ordenes = [("patron", p["frase"], f"{p['frase']}  →  {self._resumen_acciones(p['acciones'])}  ({p['veces']} veces)")
                    for p in mem.patrones()]
         cmds = self.j.alm_comandos
-        ordenes += [("comando", k, f"{k}  →  {self._resumen_acciones(v)}  (me lo enseñaste)") for k, v in cmds.datos.items()]
+        with cmds.lock:
+            ordenes += [("comando", k, f"{k}  →  {self._resumen_acciones(v)}  (me lo enseñaste)")
+                        for k, v in list(cmds.datos.items())]
         lb_ord = self._lista(m, [o[2] for o in ordenes] or ["(todavía ninguna: pídeme algo dos veces)"], 3)
 
         def olvidar_orden():
@@ -370,8 +384,9 @@ class CentroControl:
                 if tipo == "patron":
                     mem.desactivar_patron(clave)
                 else:
-                    cmds.datos.pop(clave, None)
-                    cmds.guardar()
+                    with cmds.lock:
+                        cmds.datos.pop(clave, None)
+                        cmds.guardar()
                 lb_ord.delete(sel[0])
         self._boton(m, "OLVIDAR ORDEN", olvidar_orden).pack(anchor="w", pady=(6, 0))
 
@@ -408,7 +423,9 @@ class CentroControl:
         self._casilla(m, "Compartir mi clave de Groq con el celular (modo sin PC)", "compartir_clave_con_celular")
         self._titulo(m, "CELULARES VINCULADOS")
         dispositivos = enlace.dispositivos.datos
-        self._lista(m, [f"{v.get('nombre', 'Celular')}  ·  desde {v.get('desde', '')[:10]}" for v in dispositivos.values()]
+        with enlace.dispositivos.lock:
+            lista_dispositivos = list(dispositivos.values())
+        self._lista(m, [f"{v.get('nombre', 'Celular')}  ·  desde {v.get('desde', '')[:10]}" for v in lista_dispositivos]
                     or ["(ninguno)"], 4)
         fila = tk.Frame(m, bg=FONDO)
         fila.pack(fill="x", pady=(8, 0))

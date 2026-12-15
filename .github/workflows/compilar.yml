@@ -54,6 +54,14 @@ jobs:
           Get-Content autotest.txt
           if ($p.ExitCode -ne 0) { throw "La autoprueba del .exe falló (código $($p.ExitCode))" }
 
+      - name: Sincronizar versión del instalador
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.numero }}"
+          $iss = Get-Content instalador.iss -Raw
+          $iss = $iss -replace '#define AppVer "[^"]*"', ('#define AppVer "' + $v + '"')
+          Set-Content -Path instalador.iss -Value $iss -Encoding utf8 -NoNewline
+
       - name: Instalar Inno Setup
         run: choco install innosetup -y --no-progress
 
@@ -85,7 +93,14 @@ jobs:
             2. Si Windows muestra "Windows protegió su PC": **Más información → Ejecutar de todas formas** (el programa no está firmado).
             3. Al abrir JARVIS por primera vez, pega tu clave gratis de **Groq** (y opcionalmente la de **Gemini**).
 
-            ## Novedades
+            ## Novedades (2.10)
+            - **Aplausos más fiables**: ya no se activa solo al arrancar ni mientras habla; exige que los dos aplausos suenen parecidos y no detecta la propia voz de JARVIS.
+            - El micrófono se abre sin falsos positivos por los clics de inicialización.
+            - Actualización automática desde este repositorio, sin ejecutar nada raro al actualizar.
+            - **Seguridad**: los comandos de PowerShell siempre piden confirmación; abrir apps/archivos ejecutables queda protegido; el enlace con el celular valida mejor las peticiones y el PIN resiste intentos simultáneos.
+            - **Estabilidad**: voz que ya no se queda muda si falla la síntesis, recordatorios más robustos, túnel sin procesos huérfanos, Spotify y actualizador más fiables, y configuración guardada de forma atómica.
+
+            ## Novedades anteriores
             - **Aprendizaje mutuo**: JARVIS guarda en una base de datos lo que aprende de ti (gustos, datos, hábitos, correcciones) y lo que te enseña.
             - **Órdenes que se aprenden solas**: si le pides algo dos veces, a la tercera lo hace al instante. Dile «no, así no» y lo olvida.
             - «¿Qué sabes de mí?», «¿Qué aprendimos hoy?» y «Hazme un repaso» (te pregunta lo que te enseñó).

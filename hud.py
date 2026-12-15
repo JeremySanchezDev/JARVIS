@@ -59,6 +59,8 @@ class HUD:
         self.nivel_mic = 0.0
         self.nivel_voz = 0.0
         self.silenciado = False
+        self._audio_abierto = False
+        self._ventana_clave = None
 
         self.root = tk.Tk()
         self.root.title("J.A.R.V.I.S.")
@@ -143,11 +145,7 @@ class HUD:
 
     @property
     def probando_aplausos(self):
-        v = getattr(self, "_ventana_audio", None)
-        try:
-            return bool(v and v.winfo_exists())
-        except Exception:
-            return False
+        return self._audio_abierto
 
     def mostrar_pin(self, pin, ip, puerto, minutos, url_remota=None):
         self.q.put(("pin", (pin, ip, puerto, minutos, url_remota), None))
@@ -224,7 +222,14 @@ class HUD:
                 m.add_separator()
             else:
                 m.add_command(label=etiqueta() if callable(etiqueta) else etiqueta, command=fn)
-        m.tk_popup(e.x_root, e.y_root)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+            m.destroy()
 
     # ================================================================ bucle
     def _procesar_cola(self):
@@ -282,32 +287,47 @@ class HUD:
                     self.cambiar_modo("oculto")
 
     def _tick(self):
+        seguir = True
         try:
-            self._procesar_cola()
-        except SystemExit:
-            return
-        ahora = time.time()
-        arrancando = ahora - self.t_arranque < 4.2
-        aviso_viejo = self.estado_txt in ("ALERTA", "ERROR") and ahora - self.t_estado > 15
-        activo = arrancando or (self.estado_txt in ACTIVOS and not aviso_viejo) or self.prog is not None or \
-            ahora - self.ultimo_activo < float(self.cfg.get("hud_segundos_visible", 8))
-        objetivo = "panel" if activo else ("orbe" if self.cfg.get("mostrar_orbe", True) else "oculto")
-        if objetivo != self.modo:
-            self.alpha = 0.0
-            self.cambiar_modo(objetivo)
-        if self.modo != "oculto":
-            self.alpha += (0.96 - self.alpha) * 0.18
             try:
-                self.root.attributes("-alpha", round(self.alpha, 3))
-            except Exception:
-                pass
-            if self.modo == "panel":
-                self._actualizar_stats(ahora)
-                self._dibujar_panel(ahora)
-            else:
-                self._dibujar_orbe()
-        self.t += 1
-        self.root.after(33, self._tick)
+                self._procesar_cola()
+            except SystemExit:
+                seguir = False
+                return
+            ahora = time.time()
+            arrancando = ahora - self.t_arranque < 4.2
+            aviso_viejo = self.estado_txt in ("ALERTA", "ERROR") and ahora - self.t_estado > 15
+            try:
+                segundos_visible = float(self.cfg.get("hud_segundos_visible", 8))
+            except (TypeError, ValueError):
+                segundos_visible = 8.0
+            activo = arrancando or (self.estado_txt in ACTIVOS and not aviso_viejo) or self.prog is not None or \
+                ahora - self.ultimo_activo < segundos_visible
+            objetivo = "panel" if activo else ("orbe" if self.cfg.get("mostrar_orbe", True) else "oculto")
+            if objetivo != self.modo:
+                self.alpha = 0.0
+                self.cambiar_modo(objetivo)
+            if self.modo != "oculto":
+                self.alpha += (0.96 - self.alpha) * 0.18
+                try:
+                    self.root.attributes("-alpha", round(self.alpha, 3))
+                except Exception:
+                    pass
+                if self.modo == "panel":
+                    self._actualizar_stats(ahora)
+                    self._dibujar_panel(ahora)
+                else:
+                    self._dibujar_orbe()
+            self.t += 1
+        except Exception as e:
+            import logging
+            logging.getLogger("jarvis").exception("Error actualizando el HUD: %s", e)
+        finally:
+            if seguir:
+                try:
+                    self.root.after(33, self._tick)
+                except Exception:
+                    pass
 
     def _actualizar_stats(self, ahora):
         if ahora - self._stats_t < 1.5:
@@ -392,6 +412,14 @@ class HUD:
             self._ventana_audio.lift()
             return
         d = self._ventana_audio = tk.Toplevel(self.root)
+        self._audio_abierto = True
+
+        def cerrar_audio():
+            self._audio_abierto = False
+            try:
+                d.destroy()
+            except Exception:
+                pass
         d.title("J.A.R.V.I.S. — Micrófono y parlantes")
         try:
             if self.icono:
@@ -451,7 +479,11 @@ class HUD:
         fila_sens.pack(fill="x", pady=(6, 18))
         tk.Label(fila_sens, text="Sensibilidad", fg=tenue, bg=FONDO, font=("Segoe UI", 9)).pack(side="left")
         # sensibilidad 1..10  <->  volumen mínimo del aplauso 0.45..0.06 (más sensible = mínimo más bajo)
-        sens_var = tk.DoubleVar(value=round(max(1.0, min(10.0, 1 + (0.45 - float(sensibilidad)) / 0.0433)), 1))
+        try:
+            sens_valor = float(sensibilidad)
+        except (TypeError, ValueError):
+            sens_valor = 0.18
+        sens_var = tk.DoubleVar(value=min(10.0, max(1.0, round((1 + (0.45 - sens_valor) / 0.0433) * 2) / 2)))
 
         def sens_cambio(_=None):
             umbral = round(0.45 - (sens_var.get() - 1) * 0.0433, 3)
@@ -485,7 +517,7 @@ class HUD:
             mic = next(k for k, v in mics if v == mic_var.get())
             parl = next(k for k, v in parls if v == parl_var.get())
             threading.Thread(target=al_guardar, args=(mic, parl), daemon=True).start()
-            d.destroy()
+            cerrar_audio()
 
         botones = tk.Frame(cuerpo, bg=FONDO)
         botones.pack(fill="x", pady=(22, 0))
@@ -494,7 +526,7 @@ class HUD:
 
         def cancelar():
             threading.Thread(target=al_guardar, args=(actual_mic, actual_parl, False), daemon=True).start()
-            d.destroy()
+            cerrar_audio()
         tk.Button(botones, text="Cancelar", command=cancelar, bg=FONDO, fg=tenue, activebackground=FONDO,
                   activeforeground=TEXTO, relief="flat", bd=0, font=("Segoe UI", 10), cursor="hand2").pack(side="right", padx=14)
         d.protocol("WM_DELETE_WINDOW", cancelar)
@@ -531,10 +563,19 @@ class HUD:
     # ================================================================ ventana de la clave
     def _dialogo_clave(self, listo, caja, servicio="groq", error=None):
         import webbrowser
-        info = SERVICIOS[servicio]
+        if getattr(self, "_ventana_clave", None):
+            try:
+                if self._ventana_clave.winfo_exists():
+                    self._ventana_clave.lift()
+                    caja["clave"] = None
+                    listo.set()
+                    return
+            except Exception:
+                pass
+        info = SERVICIOS.get(servicio) or SERVICIOS["groq"]
         c = info["color"]
         tenue = mezclar(c, FONDO, 0.55)
-        d = tk.Toplevel(self.root)
+        d = self._ventana_clave = tk.Toplevel(self.root)
         d.title("J.A.R.V.I.S. — " + info["titulo"].title())
         try:
             if self.icono:
@@ -567,7 +608,12 @@ class HUD:
         def terminar(clave):
             caja["clave"] = clave
             listo.set()
-            d.destroy()
+            if self._ventana_clave is d:
+                self._ventana_clave = None
+            try:
+                d.destroy()
+            except Exception:
+                pass
 
         def conectar(_=None):
             clave = valor.get().strip()

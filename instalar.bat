@@ -1,11 +1,11 @@
 @echo off
 chcp 65001 >nul
-title Instalador de J.A.R.V.I.S. 2.0
+title Instalador de J.A.R.V.I.S.
 color 0B
 cd /d "%~dp0"
 echo.
 echo   ======================================================
-echo         J.A.R.V.I.S. 2.0  -  Instalacion de componentes
+echo         J.A.R.V.I.S.  -  Instalacion de componentes
 echo   ======================================================
 echo.
 

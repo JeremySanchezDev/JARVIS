@@ -3,7 +3,7 @@
 import os, sys, json, copy, threading, logging, unicodedata
 from logging.handlers import RotatingFileHandler
 
-VERSION = "2.9"
+VERSION = "2.10"
 
 # Carpeta del programa (funciona también dentro del .exe)
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +36,7 @@ def iniciar_log():
 
 
 log = iniciar_log()
+_GUARDAR_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------- utilidades
@@ -111,8 +112,11 @@ def cargar_config():
             cfg["musica"] = "auto"
         cfg["ajustes_28"] = True
     try:
-        with open(archivo, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        with _GUARDAR_LOCK:
+            tmp = archivo + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, archivo)
     except Exception:
         pass
     return cfg
@@ -122,9 +126,10 @@ def guardar_config(cfg):
     """Guarda la configuración del usuario (por ejemplo, la clave de Groq)."""
     archivo = ruta("config.json")
     tmp = archivo + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, archivo)
+    with _GUARDAR_LOCK:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, archivo)
 
 
 def cargar_entrenamiento():

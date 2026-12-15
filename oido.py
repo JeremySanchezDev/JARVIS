@@ -29,9 +29,10 @@ class Oido:
         self._rms_prev2 = 0.0
         self._fondo_pico = 0.02            # ruido de fondo (se adapta solo)
         self._candidato = None             # (tiempo, pico, frames_vistos, energia)
-        self._aplausos = []
+        self._aplausos = []                # [(tiempo, pico), ...]
         self._enfriar = 0.0
         self._bloques = 0                  # reloj de audio: cada bloque = 30 ms
+        self._listo_en = 0.0               # hasta cuándo ignorar los chasquidos de abrir el micrófono
         self._stream = None
         import speech_recognition as sr
         self.sr = sr
@@ -48,6 +49,11 @@ class Oido:
                                               blocksize=BLOQUE, callback=self._callback)
                 self._stream.start()
                 self.activo, self.error = True, None
+                # Al abrir el micrófono suele haber chasquidos/clics de inicialización: no son aplausos.
+                self._listo_en = time.monotonic() + 4.0
+                self._candidato = None
+                self._aplausos.clear()
+                self._rms_prev = self._rms_prev2 = 0.0
                 info = sd.query_devices(intento if intento is not None else sd.default.device[0])
                 log.info("Micrófono activo: %s", info["name"])
                 return
@@ -63,11 +69,14 @@ class Oido:
         self.iniciar()
 
     def detener(self):
+        self.activo = False
         try:
             if self._stream:
                 self._stream.stop(); self._stream.close()
         except Exception:
             pass
+        finally:
+            self._stream = None
 
     def vaciar(self):
         try:
@@ -86,13 +95,17 @@ class Oido:
         except Exception:
             pass
         if self.ignorar.is_set():
-            self._rms_prev2, self._rms_prev = self._rms_prev, rms
+            # Mientras JARVIS habla no se detectan aplausos (el micrófono capta su propia voz)
+            # y se borra cualquier candidato a medio formar para que no se junte con lo de después.
+            self._candidato = None
+            self._aplausos.clear()
+            self._rms_prev2 = self._rms_prev = 0.0
             return
         try:
             self.cola.put_nowait((indata[:, 0].tobytes(), rms))
         except queue.Full:
             pass
-        if self.cfg.get("aplausos", True):
+        if self.cfg.get("aplausos", True) and time.monotonic() >= self._listo_en:
             self._detectar_aplauso(rms, pico)
         self._rms_prev2, self._rms_prev = self._rms_prev, rms
 
@@ -124,15 +137,17 @@ class Oido:
 
     def _registrar_aplauso(self, t0, pico):
         ahora = self._bloques * BLOQUE / TASA
-        self._aplausos = [a for a in self._aplausos if ahora - a < 1.4] + [t0]
-        log.debug("Aplauso (pico %.2f, fondo %.3f)", pico, self._fondo_pico)
+        self._aplausos = [a for a in self._aplausos if ahora - a[0] < 1.4] + [(t0, pico)]
+        log.info("Aplauso (pico %.2f, fondo %.3f)", pico, self._fondo_pico)
         try:
             self.al_aplauso_suelto()
         except Exception:
             pass
         if len(self._aplausos) >= 2:
-            sep = self._aplausos[-1] - self._aplausos[-2]
-            if 0.12 < sep < 1.2 and ahora > self._enfriar:
+            (t1, p1), (t2, p2) = self._aplausos[-2], self._aplausos[-1]
+            sep = t2 - t1
+            parecido = 0.4 <= (p2 + 1e-6) / (p1 + 1e-6) <= 2.5   # dos palmadas suenan parecidas
+            if 0.12 < sep < 1.2 and parecido and ahora > self._enfriar:
                 self._aplausos.clear()
                 self._enfriar = ahora + 2.5
                 log.info("Doble aplauso detectado")

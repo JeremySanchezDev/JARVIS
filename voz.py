@@ -53,6 +53,7 @@ class Voz:
         self.oido = oido
         self.al_nivel = al_nivel or (lambda n: None)
         self.lock = threading.Lock()
+        self._lock_sintesis = threading.Lock()
         self.callar = threading.Event()
         self.hablando = False
         import pygame
@@ -103,11 +104,15 @@ class Voz:
         listas = queue.Queue()
 
         def producir():
-            for frase in frases:
-                if self.callar.is_set():
-                    break
-                listas.put((frase, self._sintetizar(frase)))
-            listas.put(None)
+            try:
+                for frase in frases:
+                    if self.callar.is_set():
+                        break
+                    listas.put((frase, self._sintetizar(frase)))
+            except Exception as e:
+                log.error("Error preparando la voz: %s", e)
+            finally:
+                listas.put(None)
         threading.Thread(target=producir, daemon=True).start()
         while True:
             elemento = listas.get()
@@ -173,30 +178,33 @@ class Voz:
 
     def _sintetizar(self, texto):
         """Devuelve un MP3 temporal con la frase (o None si no hay voz neural: se usará la de Windows)."""
-        archivo = os.path.join(tempfile.gettempdir(), f"jarvis_{time.time_ns()}.mp3")
-        corta = len(texto) <= CACHE_MAX_CARACTERES
-        guardado = os.path.join(CACHE, self._firma(texto) + ".mp3") if corta else None
-        if guardado and os.path.exists(guardado):
-            try:
-                shutil.copyfile(guardado, archivo)
-                return archivo
-            except OSError:
-                pass
-        hecho = False
-        if self.usa_elevenlabs():
-            hecho = self._elevenlabs(texto, archivo)
-        if not hecho:
-            hecho = self._edge(texto, archivo)
-        if not hecho:
-            return None
-        if guardado:
-            self._guardar_en_cache(archivo, guardado)
-        return archivo
+        with self._lock_sintesis:
+            archivo = os.path.join(tempfile.gettempdir(), f"jarvis_{time.time_ns()}.mp3")
+            corta = len(texto) <= CACHE_MAX_CARACTERES
+            guardado = os.path.join(CACHE, self._firma(texto) + ".mp3") if corta else None
+            if guardado and os.path.exists(guardado):
+                try:
+                    shutil.copyfile(guardado, archivo)
+                    return archivo
+                except OSError:
+                    pass
+            hecho = False
+            if self.usa_elevenlabs():
+                hecho = self._elevenlabs(texto, archivo)
+            if not hecho:
+                hecho = self._edge(texto, archivo)
+            if not hecho:
+                return None
+            if guardado:
+                self._guardar_en_cache(archivo, guardado)
+            return archivo
 
     def _guardar_en_cache(self, archivo, destino):
         try:
             os.makedirs(CACHE, exist_ok=True)
-            shutil.copyfile(archivo, destino)
+            tmp = destino + ".tmp"
+            shutil.copyfile(archivo, tmp)
+            os.replace(tmp, destino)
             todos = glob.glob(os.path.join(CACHE, "*.mp3"))
             if len(todos) > CACHE_MAX_ARCHIVOS:
                 for viejo in sorted(todos, key=os.path.getmtime)[: len(todos) - CACHE_MAX_ARCHIVOS]:
@@ -222,9 +230,13 @@ class Voz:
 
     def _elevenlabs(self, texto, archivo):
         cfg = self.cfg
+        try:
+            velocidad = max(0.7, min(1.2, float(cfg.get("elevenlabs_velocidad", 1.0))))
+        except (TypeError, ValueError):
+            velocidad = 1.0
         cuerpo = {"text": texto, "model_id": cfg.get("elevenlabs_modelo", "eleven_flash_v2_5"), "language_code": "es",
                   "voice_settings": {"stability": 0.55, "similarity_boost": 0.8, "style": 0.0, "use_speaker_boost": True,
-                                     "speed": max(0.7, min(1.2, float(cfg.get("elevenlabs_velocidad", 1.0))))}}
+                                     "speed": velocidad}}
         url = f"{ELEVEN}/text-to-speech/{cfg.get('elevenlabs_voz', 'onwK4e9ZLuTAKqWW03F9')}?output_format=mp3_44100_64"
         cabeceras = {"xi-api-key": cfg["elevenlabs_api_key"], "Accept": "audio/mpeg"}
         try:
@@ -336,5 +348,5 @@ def creditos_elevenlabs(clave):
         if r.status_code == 401 and "permission" in r.text.lower():
             return {"ok": True, "usados": None, "limite": None, "reinicio": None}   # clave válida sin permiso de lectura
         return {"ok": False, "error": "La clave no es válida." if r.status_code == 401 else f"Error {r.status_code}"}
-    except requests.RequestException as e:
+    except Exception as e:
         return {"ok": False, "error": f"Sin conexión con ElevenLabs ({e.__class__.__name__})"}

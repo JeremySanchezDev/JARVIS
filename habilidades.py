@@ -199,10 +199,23 @@ class IndiceApps:
     def seguro(self, nombre):
         if not self.listo.is_set():
             return False
+        if self._es_ruta_o_ejecutable(nombre):
+            return False
         p, _ = self.buscar(nombre)
         return p >= 0.9
 
+    @staticmethod
+    def _es_ruta_o_ejecutable(nombre):
+        n = str(nombre or "").strip().strip('"')
+        if not n or n in (".", ".."):
+            return True
+        if re.search(r"[\\/]|^[a-zA-Z]:", n):
+            return True
+        return bool(re.search(r"\.(exe|bat|cmd|com|scr|ps1|vbs|js|jse|wsf|wsh|msi|reg|hta|lnk|jar)$", n, re.I))
+
     def abrir(self, nombre):
+        if self._es_ruta_o_ejecutable(nombre):
+            return None
         puntos, app = self.buscar(nombre)
         if app and puntos >= 0.62:
             vis, appid, comando = app
@@ -212,10 +225,14 @@ class IndiceApps:
                 subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + appid])
             return vis
         try:  # último intento: algo del PATH ("code", "steam"...)
-            os.startfile(nombre)
-            return nombre
+            import shutil
+            exe = shutil.which(nombre)
+            if exe:
+                os.startfile(exe)
+                return nombre
         except Exception:
-            return None
+            pass
+        return None
 
 
 # ====================================================================== RECORDATORIOS
@@ -226,27 +243,51 @@ class Recordatorios:
         threading.Thread(target=self._vigilar, daemon=True).start()
 
     def agregar(self, texto, cuando):
-        self.alm.datos.append({"id": uuid.uuid4().hex[:8], "cuando": cuando.isoformat(timespec="seconds"), "texto": texto})
-        self.alm.guardar()
+        with self.alm.lock:
+            self.alm.datos.append({"id": uuid.uuid4().hex[:8], "cuando": cuando.isoformat(timespec="seconds"),
+                                   "texto": texto})
+            self.alm.guardar()
 
     def pendientes(self):
-        return sorted(self.alm.datos, key=lambda r: r["cuando"])
+        with self.alm.lock:
+            datos = list(self.alm.datos)
+        validos = []
+        for r in datos:
+            try:
+                datetime.datetime.fromisoformat(r["cuando"])
+                validos.append(r)
+            except Exception:
+                continue
+        return sorted(validos, key=lambda r: r["cuando"])
 
     def cancelar_todos(self):
-        self.alm.datos.clear(); self.alm.guardar()
+        with self.alm.lock:
+            self.alm.datos.clear()
+            self.alm.guardar()
 
     def _vigilar(self):
         while True:
             time.sleep(1)
-            ahora = datetime.datetime.now()
-            vencidos = [r for r in list(self.alm.datos) if datetime.datetime.fromisoformat(r["cuando"]) <= ahora]
-            for r in vencidos:
-                self.alm.datos.remove(r)
-                self.alm.guardar()
-                try:
-                    self.al_sonar(r["texto"])
-                except Exception as e:
-                    log.error("Error al avisar recordatorio: %s", e)
+            try:
+                ahora = datetime.datetime.now()
+                with self.alm.lock:
+                    vencidos = []
+                    for r in list(self.alm.datos):
+                        try:
+                            if datetime.datetime.fromisoformat(r["cuando"]) <= ahora:
+                                self.alm.datos.remove(r)
+                                vencidos.append(r)
+                        except Exception:
+                            continue
+                    if vencidos:
+                        self.alm.guardar()
+                for r in vencidos:
+                    try:
+                        self.al_sonar(r.get("texto", "Recordatorio"))
+                    except Exception as e:
+                        log.error("Error al avisar recordatorio: %s", e)
+            except Exception as e:
+                log.error("Error revisando recordatorios: %s", e)
 
 
 def calcular_momento(accion, ahora=None):
@@ -347,7 +388,14 @@ class Habilidades:
     def trato(self):
         return self.cfg.get("trato", "señor")
 
+    @staticmethod
+    def _es_peligroso(ruta):
+        return bool(re.search(r"\.(exe|bat|cmd|com|scr|ps1|vbs|js|jse|wsf|wsh|msi|reg|hta|lnk|jar)$", str(ruta), re.I))
+
     def ejecutar(self, accion):
+        if not isinstance(accion, dict):
+            log.warning("Acción inválida: %r", accion)
+            return ("info", "[acción] Formato inválido; se esperaba un objeto con tipo y valor.")
         tipo = (accion.get("tipo") or "").lower()
         valor = accion.get("valor", "")
         if isinstance(valor, (list, dict)):
@@ -453,7 +501,7 @@ class Habilidades:
         destino = CARPETAS.get(normalizar(v))
         if destino:
             subprocess.Popen(["explorer.exe", destino]); return
-        if os.path.exists(v):
+        if os.path.isdir(v):
             os.startfile(v); return
         return ("decir", f"No encuentro la carpeta {v}.")
 
@@ -487,8 +535,11 @@ class Habilidades:
             ruta = self.ultimos_archivos[int(v) - 1]
         elif not os.path.exists(v) and self.ultimos_archivos:
             n = normalizar(v)
-            ruta = next((p for p in self.ultimos_archivos if n and n in normalizar(os.path.basename(p))), self.ultimos_archivos[0])
-        if os.path.exists(ruta):
+            ruta = next((p for p in self.ultimos_archivos if n and n in normalizar(os.path.basename(p))), v)
+        if os.path.exists(ruta) and os.path.isfile(ruta):
+            if self._es_peligroso(ruta) and not self.n.confirmar(
+                    f"Ese archivo es un ejecutable ({os.path.basename(ruta)}). ¿Lo abro?"):
+                return ("decir", "Cancelado.")
             os.startfile(ruta); return
         return ("decir", "No encuentro ese archivo.")
 
@@ -516,10 +567,10 @@ class Habilidades:
             if num:
                 vol.SetMute(0, None)
                 vol.SetMasterVolumeLevelScalar(max(0, min(100, int(num.group()))) / 100, None)
+            elif "desilen" in n or "activ" in n or ("quita" in n and "silen" in n):
+                vol.SetMute(0, None)
             elif "silen" in n or "mute" in n or "quita" in n:
                 vol.SetMute(1, None)
-            elif "activ" in n or "desilen" in n:
-                vol.SetMute(0, None)
             else:
                 actual = vol.GetMasterVolumeLevelScalar()
                 paso = 0.15 if "sub" in n or "aument" in n or "mas" in n else -0.15
@@ -531,7 +582,7 @@ class Habilidades:
             if num:
                 pyautogui.press("volumedown", presses=50)
                 pyautogui.press("volumeup", presses=int(num.group()) // 2)
-            elif "silen" in n or "activ" in n:
+            elif ("desilen" in n or "activ" in n or "silen" in n or "mute" in n or "quita" in n):
                 pyautogui.press("volumemute")
             else:
                 pyautogui.press("volumeup" if "sub" in n or "aument" in n else "volumedown", presses=8)
@@ -648,10 +699,14 @@ class Habilidades:
         hits = r.get("query", {}).get("search", [])
         if not hits:
             return ("info", f"[wikipedia] Sin resultados para '{v}'.")
-        titulo = hits[0]["title"]
-        s = requests.get("https://es.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(titulo.replace(" ", "_")),
-                         headers=UA, timeout=8).json()
-        return ("info", f"[wikipedia] {titulo}: {s.get('extract', '')[:1500]}")
+        try:
+            titulo = hits[0]["title"]
+            s = requests.get("https://es.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(titulo.replace(" ", "_"), safe=""),
+                             headers=UA, timeout=8).json()
+            return ("info", f"[wikipedia] {titulo}: {s.get('extract', '')[:1500]}")
+        except Exception as e:
+            log.info("Wikipedia no disponible (%s)", e)
+            return ("info", f"[wikipedia] No pude consultar Wikipedia sobre '{v}'.")
 
     def h_buscar_web(self, v, a):
         try:
@@ -662,11 +717,14 @@ class Habilidades:
                     f"- {r.get('title', '')}: {r.get('body', '')[:300]}" for r in res))
         except Exception as e:
             log.info("Búsqueda web directa no disponible (%s)", e)
-        clase, texto = self.h_wikipedia(v, a)
-        if "Sin resultados" in texto:
-            self.h_buscar_google(v, a)
-            return ("info", f"[buscar_web] No pude leer resultados; abrí la búsqueda de '{v}' en Google.")
-        return (clase, texto)
+        try:
+            clase, texto = self.h_wikipedia(v, a)
+            if "Sin resultados" not in texto and "No pude consultar" not in texto:
+                return (clase, texto)
+        except Exception as e:
+            log.info("Wikipedia no disponible (%s)", e)
+        self.h_buscar_google(v, a)
+        return ("info", f"[buscar_web] No pude leer resultados; abrí la búsqueda de '{v}' en Google.")
 
     def h_divisa(self, v, a):
         nombres = {"dolar": "USD", "dolares": "USD", "sol": "PEN", "soles": "PEN", "euro": "EUR", "euros": "EUR",
@@ -675,10 +733,18 @@ class Habilidades:
         n = normalizar(v)
         for k, c in sorted(nombres.items(), key=lambda x: -len(x[0])):
             n = n.replace(k, c.lower())
-        codigos = [c.upper() for c in re.findall(r"\b[a-z]{3}\b", n)] or ["USD"]
+        raras = {"del", "por", "hoy", "que", "los", "las", "con", "una", "uno", "dos", "mas", "como", "esta", "este",
+                 "son", "vale", "tipo", "cambio", "precio", "para", "desde", "cada", "muy", "hay", "cual", "cuanto",
+                 "quiero", "saber", "dime", "esta", "estan", "entre", "sobre"}
+        codigos = [c.upper() for c in re.findall(r"\b[a-z]{3}\b", n) if c not in raras] or ["USD"]
+        codigos = codigos[:2]
         de, a_ = codigos[0], (codigos[1] if len(codigos) > 1 else ("PEN" if codigos[0] != "PEN" else "USD"))
-        d = requests.get(f"https://open.er-api.com/v6/latest/{de}", timeout=8).json()
-        tasa = d.get("rates", {}).get(a_)
+        try:
+            d = requests.get(f"https://open.er-api.com/v6/latest/{de}", timeout=8).json()
+            tasa = d.get("rates", {}).get(a_)
+        except Exception as e:
+            log.info("No pude consultar la divisa (%s)", e)
+            return ("info", f"[divisa] No pude consultar la cotización {de}-{a_} ahora.")
         if not tasa:
             return ("info", f"[divisa] No tengo la cotización {de}-{a_}.")
         return ("info", f"[divisa] 1 {de} = {tasa:.4f} {a_} (actualizado {d.get('time_last_update_utc', '')[:16]}).")
@@ -719,6 +785,9 @@ class Habilidades:
             hud.estado("PROCESANDO", "Analizando la pantalla...")
         desc = self.n.cerebro.ver(archivo, v)
         if desc is None:
+            if getattr(self.n.cerebro, "modelo_gemini", None):
+                return ("info", "[ver_pantalla] No pude analizar la pantalla ahora (sin conexión o límite de Gemini). "
+                                "Dile que lo intente de nuevo en un momento.")
             return ("info", "[ver_pantalla] El módulo de visión necesita la clave gratuita de Gemini. Dile al usuario "
                             "que la agregue con clic derecho en el reactor, opción Clave de Gemini.")
         return ("info", f"[ver_pantalla] Descripción de la pantalla (si está en inglés, tradúcela y resume): {desc[:2500]}")
@@ -747,7 +816,7 @@ class Habilidades:
         self.recordatorios.cancelar_todos()
 
     def _lista(self, nombre):
-        n = normalizar(nombre) or "notas"
+        n = normalizar(nombre or "") or "notas"
         n = {"tarea": "tareas", "pendientes": "tareas", "compra": "compras", "nota": "notas",
              "lista de compras": "compras", "lista de tareas": "tareas"}.get(n, n)
         listas = self.n.alm_listas.datos
@@ -773,8 +842,12 @@ class Habilidades:
             return ("decir", f"No encuentro eso en la lista de {n}.")
 
     def h_vaciar_lista(self, v, a):
+        if not normalizar(v):
+            return ("info", "[vaciar_lista] Falta indicar qué lista vaciar (notas, tareas o compras).")
         n, lista = self._lista(v)
-        if lista and self.n.confirmar(f"¿Borro los {len(lista)} elementos de la lista de {n}?"):
+        if not lista:
+            return ("decir", f"La lista de {n} ya está vacía.")
+        if self.n.confirmar(f"¿Borro los {len(lista)} elementos de la lista de {n}?"):
             lista.clear(); self.n.alm_listas.guardar()
             return ("decir", "Lista vaciada.")
         return ("decir", "Cancelado.")
@@ -803,8 +876,13 @@ class Habilidades:
         contactos = self.cfg.get("contactos", {})
         claves = {normalizar(k): k for k in contactos}
         quien = normalizar(a.get("contacto", ""))
-        cerca = difflib.get_close_matches(quien, list(claves), n=1, cutoff=0.6) if quien else []
-        tel = re.sub(r"\D", "", contactos[claves[cerca[0]]]) if cerca else ""
+        clave = None
+        if quien:
+            clave = next((k for k in claves if quien == k or quien in k.split() or k in quien), None)
+            if not clave:
+                cerca = difflib.get_close_matches(quien, list(claves), n=1, cutoff=0.6)
+                clave = claves[cerca[0]] if cerca else None
+        tel = re.sub(r"\D", "", contactos[clave]) if clave else ""
         texto = urllib.parse.quote(v)
         try:
             os.startfile(f"whatsapp://send?phone={tel}&text={texto}" if tel else f"whatsapp://send?text={texto}")
@@ -914,13 +992,22 @@ class Habilidades:
                 acciones = None
         if not frase or not isinstance(acciones, list) or not acciones:
             return ("info", "[aprender] Faltan la frase o las acciones. Pide al usuario que explique qué debe hacer ese comando.")
-        self.n.alm_comandos.datos[str(frase).lower()] = acciones
-        self.n.alm_comandos.guardar()
+        validas = []
+        for paso in acciones:
+            if isinstance(paso, dict) and isinstance(paso.get("tipo"), str) and paso["tipo"].strip():
+                validas.append({"tipo": paso["tipo"].strip().lower(), "valor": paso.get("valor", "")})
+        if not validas:
+            return ("info", "[aprender] Las acciones indicadas no son válidas; cada paso debe tener un tipo.")
+        with self.n.alm_comandos.lock:
+            self.n.alm_comandos.datos[str(frase).lower()] = validas
+            self.n.alm_comandos.guardar()
 
     def h_rutina(self, v, a):
         rutinas = self.cfg.get("rutinas", {})
         claves = {normalizar(k): k for k in rutinas}
-        aprendidos = {normalizar(k): k for k in self.n.alm_comandos.datos}
+        with self.n.alm_comandos.lock:
+            datos_aprendidos = dict(self.n.alm_comandos.datos)
+        aprendidos = {normalizar(k): k for k in datos_aprendidos}
         cerca = difflib.get_close_matches(normalizar(v), list(claves), n=1, cutoff=0.75)
         if cerca:
             pasos = rutinas[claves[cerca[0]]]
@@ -928,7 +1015,9 @@ class Habilidades:
             cerca = difflib.get_close_matches(normalizar(v), list(aprendidos), n=1, cutoff=0.75)
             if not cerca:
                 return ("decir", f"No tengo una rutina llamada {v}. Puede enseñarme una cuando quiera.")
-            pasos = self.n.alm_comandos.datos[aprendidos[cerca[0]]]
+            pasos = datos_aprendidos[aprendidos[cerca[0]]]
+        if not isinstance(pasos, list):
+            return ("decir", f"La rutina {v} está mal configurada.")
         salida = []
         for paso in pasos:
             clase, texto = self.ejecutar(paso)
@@ -940,7 +1029,7 @@ class Habilidades:
 
     # ------------------------------------------------------------ sistema
     def h_comando(self, v, a):
-        if PELIGRO.search(v) and not self.n.confirmar("Ese comando podría modificar o borrar cosas importantes. ¿Lo ejecuto?"):
+        if not self.n.confirmar("Voy a ejecutar un comando de PowerShell que puede modificar archivos o el sistema. ¿Lo ejecuto?"):
             return ("decir", "Cancelado. Más vale prevenir, " + self.trato + ".")
         r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                             "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + v],
@@ -1019,7 +1108,9 @@ class Habilidades:
             abrir()
 
     def h_modo(self, v, a):
-        self.n.poner_modo("silencio" if "silen" in normalizar(v) or "pausa" in normalizar(v) else "activo")
+        texto = normalizar(v)
+        silencio = ("silen" in texto or "pausa" in texto) and not ("desilen" in texto or "activ" in texto or "quitar" in texto)
+        self.n.poner_modo("silencio" if silencio else "activo")
 
     def h_salir(self, v, a):
         return ("salir", "")

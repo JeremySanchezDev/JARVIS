@@ -3,7 +3,7 @@
 import os, sys, json, copy, threading, logging, unicodedata
 from logging.handlers import RotatingFileHandler
 
-VERSION = "2.11"
+VERSION = "2.12"
 
 # Carpeta del programa (funciona también dentro del .exe)
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))

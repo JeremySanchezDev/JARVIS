@@ -61,6 +61,9 @@ class Jarvis:
         self.alm_recordatorios = Almacen("recordatorios.json", [])
         self.activar_evt = threading.Event()
         self._clave_lock = threading.Lock()
+        self._apagando = False
+        self._apagando_lock = threading.Lock()
+        self._apagado_evt = threading.Event()
         self.silencio = False
         self.ejecutando = True
         self.cargando_cerebro = True
@@ -765,19 +768,36 @@ class Jarvis:
         self.hud.estado("EN ESPERA", "Configuración recargada")
 
     def apagar(self, despedirse=True):
-        if despedirse:
-            self.decir(f"Desconectando sistemas. Hasta pronto, {self.trato}.")
+        """Cierra la interfaz al instante y limpia túnel/bandeja en segundo plano (sin bloquear el hilo de UI)."""
+        with self._apagando_lock:
+            if self._apagando:
+                return
+            self._apagando = True
         self.ejecutando = False
         try:
-            self.enlace.detener()
+            if self.voz:
+                self.voz.detener()
         except Exception:
             pass
         try:
-            if self.bandeja:
-                self.bandeja.stop()
+            self.hud.cerrar()
         except Exception:
             pass
-        self.hud.cerrar()
+
+        def limpiar():
+            try:
+                self.enlace.detener()
+            except Exception:
+                pass
+            try:
+                if self.bandeja:
+                    self.bandeja.stop()
+            except Exception:
+                pass
+            finally:
+                self._apagado_evt.set()
+
+        threading.Thread(target=limpiar, daemon=True).start()
 
 
 # ==================================================================== inicio
@@ -855,6 +875,8 @@ def main():
         jarvis.hud.run()
     except KeyboardInterrupt:
         pass
+    if jarvis._apagando:
+        jarvis._apagado_evt.wait(timeout=5)
     log.info("JARVIS apagado.")
     os._exit(0)
 

@@ -93,6 +93,9 @@ jobs:
             2. Si Windows muestra "Windows protegió su PC": **Más información → Ejecutar de todas formas** (el programa no está firmado).
             3. Al abrir JARVIS por primera vez, pega tu clave gratis de **Groq** (y opcionalmente la de **Gemini**).
 
+            ## Novedades (2.12)
+            - **Salir cierra al instante**: el menú y la bandeja ya no se quedan bloqueados hablando la despedida; la interfaz desaparece de inmediato y el túnel, el servidor y la bandeja se cierran en segundo plano antes de terminar el proceso.
+
             ## Novedades (2.11)
             - **Centro de control**: «Probar voz» ya no deja cambios activos si cierras sin guardar; «Editar mis ejemplos», «Ver registro» y «Carpeta de datos» crean el archivo o avisan si falta en vez de fallar.
             - **Confirmaciones más seguras**: negar («no», «claro que no», «nunca», «cancelar») nunca se toma como un sí.

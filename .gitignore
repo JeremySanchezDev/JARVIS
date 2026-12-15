@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+build/
+dist/
+salida/
+*.log
+.venv/
+venv/
+.env
+cloudflared.exe
+datos/*.db

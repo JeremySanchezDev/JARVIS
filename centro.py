@@ -6,8 +6,10 @@ Pestañas: General · Voz · Cerebro · Aprendizaje · Celular · Acerca de.
 import os, json, threading, datetime, webbrowser
 import tkinter as tk
 from tkinter import ttk
-from config import VERSION, DATOS, guardar_config
+from config import VERSION, DATOS, guardar_config, log
 from hud import FONDO, TEXTO, COLORES, mezclar
+
+_FALTA = object()
 
 C = COLORES["EN LÍNEA"]
 PANEL = "#081c2a"
@@ -45,6 +47,7 @@ class CentroControl:
         self.j = jarvis
         self.cfg = jarvis.cfg
         self.v = {}
+        self._voz_antes = self._estado_voz()
         d = self.d = tk.Toplevel(raiz)
         d.title("J.A.R.V.I.S. — Centro de control")
         try:
@@ -72,7 +75,8 @@ class CentroControl:
         self.estado = tk.Label(pie, text="", fg="#29ffd8", bg=FONDO, font=("Segoe UI", 9))
         self.estado.pack(side="left")
         self._boton(pie, "GUARDAR", self.guardar, lleno=True).pack(side="right")
-        self._boton(pie, "Cerrar", d.destroy, discreto=True).pack(side="right", padx=12)
+        self._boton(pie, "Cerrar", self._cerrar, discreto=True).pack(side="right", padx=12)
+        d.protocol("WM_DELETE_WINDOW", self._cerrar)
         d.update_idletasks()
         w, h = d.winfo_reqwidth(), d.winfo_reqheight()
         d.geometry(f"+{(d.winfo_screenwidth() - w) // 2}+{max(0, (d.winfo_screenheight() - h) // 2 - 20)}")
@@ -231,6 +235,65 @@ class CentroControl:
         self._nota(m, "Para detectar «Jarvis» siempre se usa el reconocimiento básico; Whisper entiende mejor lo que pides "
                       "una vez que te escucho.")
 
+    # ------------------------------------------------------------ voz y cierre sin guardar
+    _CLAVES_VOZ = ("voz", "voz_proveedor", "elevenlabs_api_key", "elevenlabs_voz", "velocidad_voz", "tono_voz",
+                   "transcriptor")
+
+    def _estado_voz(self):
+        return {k: self.cfg.get(k, _FALTA) for k in self._CLAVES_VOZ}
+
+    def _restaurar_voz(self):
+        """Lo que se probó con «Probar voz» no queda activo si se cierra sin guardar."""
+        for clave, valor in self._voz_antes.items():
+            if valor is _FALTA:
+                self.cfg.pop(clave, None)
+            else:
+                self.cfg[clave] = valor
+        try:
+            if self.j.voz:
+                self.j.voz.eleven_pausa = 0.0
+        except Exception:
+            pass
+
+    def _aviso(self, texto):
+        try:
+            self.estado.config(text=texto)
+            self.d.after(2500, lambda: self.estado.winfo_exists() and self.estado.config(text=""))
+        except Exception:
+            pass
+
+    def _abrir(self, ruta, crear=False):
+        try:
+            if crear and not os.path.exists(ruta):
+                with open(ruta, "w", encoding="utf-8") as f:
+                    f.write("[]\n" if ruta.lower().endswith(".json") else "")
+            if not os.path.exists(ruta):
+                self._aviso("Todavía no existe ese archivo.")
+                return
+            os.startfile(ruta)
+        except Exception as e:
+            log.warning("No pude abrir %s: %s", ruta, e)
+            self._aviso("No pude abrir ese archivo.")
+
+    def _cerrar(self):
+        self._restaurar_voz()
+        try:
+            self.d.destroy()
+        except Exception:
+            pass
+
+    def _reemplazar(self):
+        """Cierra esta ventana para abrir otra (clave, celular, actualización)."""
+        self._restaurar_voz()
+        try:
+            self.d.destroy()
+        except Exception:
+            pass
+
+    def _recargar(self):
+        self.j.recargar()
+        self._voz_antes = self._estado_voz()
+
     def _aplicar_voz(self):
         clave = next((k for k, n in VOCES if n == self.voz_var.get()), self.cfg.get("voz"))
         self.cfg["voz"] = clave
@@ -318,16 +381,17 @@ class CentroControl:
                  fg="#29ffd8" if whisper else TENUE, bg=FONDO, font=("Consolas", 10)).pack(anchor="w", pady=(2, 10))
         fila = tk.Frame(m, bg=FONDO)
         fila.pack(fill="x")
-        self._boton(fila, "CLAVE DE GROQ", lambda: (self.d.destroy(), self.j.cambiar_clave())).pack(side="left")
-        self._boton(fila, "CLAVE DE GEMINI", lambda: (self.d.destroy(), self.j.cambiar_clave_gemini())).pack(side="left", padx=8)
+        self._boton(fila, "CLAVE DE GROQ", lambda: (self._reemplazar(), self.j.cambiar_clave())).pack(side="left")
+        self._boton(fila, "CLAVE DE GEMINI", lambda: (self._reemplazar(), self.j.cambiar_clave_gemini())).pack(side="left", padx=8)
         self._titulo(m, "PERSONALIDAD")
         self.v["temperatura"] = self._deslizador(m, "Creatividad", 0.0, 1.2, float(self.cfg.get("temperatura", 0.4)))
         self._nota(m, "Más baja = respuestas precisas y serias. Más alta = más ingenio y variedad.")
         self._titulo(m, "ENTRENAMIENTO")
         fila2 = tk.Frame(m, bg=FONDO)
         fila2.pack(fill="x")
-        self._boton(fila2, "EDITAR MIS EJEMPLOS", lambda: os.startfile(os.path.join(DATOS, "mis_ejemplos.json"))).pack(side="left")
-        self._boton(fila2, "RECARGAR", self.j.recargar).pack(side="left", padx=8)
+        self._boton(fila2, "EDITAR MIS EJEMPLOS",
+                    lambda: self._abrir(os.path.join(DATOS, "mis_ejemplos.json"), crear=True)).pack(side="left")
+        self._boton(fila2, "RECARGAR", self._recargar).pack(side="left", padx=8)
 
     def _aprendizaje(self, m):
         mem = self.j.memoria
@@ -409,7 +473,12 @@ class CentroControl:
                 acciones = json.loads(acciones)
             except ValueError:
                 return acciones
-        return ", ".join(f"{a.get('tipo', '?')} {a.get('valor', '')}".strip() for a in acciones)
+        if isinstance(acciones, dict):
+            acciones = [acciones]
+        if not isinstance(acciones, list):
+            return str(acciones or "")
+        return ", ".join(f"{a.get('tipo', '?')} {a.get('valor', '')}".strip()
+                         for a in acciones if isinstance(a, dict))
 
     def _celular(self, m):
         enlace = self.j.enlace
@@ -429,8 +498,8 @@ class CentroControl:
                     or ["(ninguno)"], 4)
         fila = tk.Frame(m, bg=FONDO)
         fila.pack(fill="x", pady=(8, 0))
-        self._boton(fila, "CONECTAR CELULAR", lambda: (self.d.destroy(), self.j.conectar_celular())).pack(side="left")
-        self._boton(fila, "DESVINCULAR TODOS", lambda: (self.j.desvincular_celulares(), self.d.destroy())).pack(side="left", padx=8)
+        self._boton(fila, "CONECTAR CELULAR", lambda: (self._reemplazar(), self.j.conectar_celular())).pack(side="left")
+        self._boton(fila, "DESVINCULAR TODOS", lambda: (self.j.desvincular_celulares(), self._reemplazar())).pack(side="left", padx=8)
         self._nota(m, "Descarga la app Android desde las Releases del repositorio del proyecto.")
 
     def _acerca(self, m):
@@ -445,9 +514,9 @@ class CentroControl:
         fila = tk.Frame(m, bg=FONDO)
         fila.pack(fill="x", pady=(10, 0))
         self._boton(fila, "ACTUALIZAR" if act else "BUSCAR ACTUALIZACIONES",
-                    lambda: (self.d.destroy(), threading.Thread(target=self.j._menu_actualizar, daemon=True).start())).pack(side="left")
-        self._boton(fila, "CARPETA DE DATOS", lambda: os.startfile(DATOS)).pack(side="left", padx=8)
-        self._boton(fila, "VER REGISTRO", lambda: os.startfile(os.path.join(DATOS, "jarvis.log"))).pack(side="left")
+                    lambda: (self._reemplazar(), threading.Thread(target=self.j._menu_actualizar, daemon=True).start())).pack(side="left")
+        self._boton(fila, "CARPETA DE DATOS", lambda: self._abrir(DATOS)).pack(side="left", padx=8)
+        self._boton(fila, "VER REGISTRO", lambda: self._abrir(os.path.join(DATOS, "jarvis.log"))).pack(side="left")
         self._titulo(m, "PROYECTO")
         self._nota(m, f"Hecho por Jeremy · {datetime.date.today().year}")
 
@@ -461,6 +530,7 @@ class CentroControl:
         self.cfg["musica"] = self._clave(self.musica_var, MUSICA)
         self._aplicar_voz()
         guardar_config(self.cfg)
+        self._voz_antes = self._estado_voz()
         threading.Thread(target=self.j.aplicar_config, daemon=True).start()
         self.estado.config(text="✓ Guardado")
         self.d.after(1500, lambda: self.estado.winfo_exists() and self.estado.config(text=""))

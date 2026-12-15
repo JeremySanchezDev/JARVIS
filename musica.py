@@ -78,9 +78,11 @@ def cancion_concreta(consulta):
     """«queen» → «Bohemian Rhapsody Queen» (catálogo público de iTunes, sin clave). Sirve cuando piden un artista."""
     try:
         r = requests.get("https://itunes.apple.com/search", timeout=6,
-                         params={"term": consulta, "entity": "song", "limit": 1, "country": "MX"}).json()
-        if r.get("results"):
-            x = r["results"][0]
+                         params={"term": consulta, "entity": "song", "limit": 1, "country": "MX"})
+        r.raise_for_status()
+        datos = r.json()
+        if datos.get("results"):
+            x = datos["results"][0]
             return f"{x['trackName']} {x['artistName']}"
     except Exception as e:
         log.info("iTunes no respondió: %s", e)

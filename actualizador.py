@@ -83,12 +83,12 @@ def instalar(info, progreso=None, antes_de_salir=None):
     """Descarga el instalador y lo ejecuta en modo silencioso; el instalador cierra JARVIS y lo vuelve a abrir."""
     ruta = descargar(info, progreso)
     log.info("Instalando la versión %s", info["version"])
+    subprocess.Popen([ruta, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
+                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
     if antes_de_salir:
         try:
             antes_de_salir()          # cierra túnel y bandeja antes de salir (si no, quedan procesos huérfanos)
         except Exception as e:
             log.warning("No pude cerrar todo antes de actualizar: %s", e)
-    subprocess.Popen([ruta, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
-                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
     time.sleep(1)
     os._exit(0)

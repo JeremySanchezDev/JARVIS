@@ -71,7 +71,9 @@ class Memoria:
         if not os.path.exists(viejo) or os.path.exists(viejo + ".migrado"):
             return
         try:
-            for dato in json.load(open(viejo, encoding="utf-8")):
+            with open(viejo, encoding="utf-8") as f:
+                datos = json.load(f)
+            for dato in datos:
                 self.aprender(str(dato), "dato", "memoria anterior")
             os.replace(viejo, viejo + ".migrado")
         except Exception as e:
@@ -188,7 +190,12 @@ class Memoria:
                 fila = self._ejecutar("SELECT * FROM patrones WHERE frase=?", (cerca[0],), uno=True)
         if not fila:
             return None
-        return {"respuesta": fila["respuesta"] or "", "acciones": json.loads(fila["acciones"]), "frase": fila["frase"]}
+        try:
+            acciones = json.loads(fila["acciones"])
+        except (TypeError, ValueError):
+            acciones = []
+        return {"respuesta": fila["respuesta"] or "", "acciones": acciones if isinstance(acciones, list) else [],
+                "frase": fila["frase"]}  # tolera filas antiguas o corruptas
 
     def desactivar_patron(self, frase):
         self._ejecutar("UPDATE patrones SET activo=0, veces=0 WHERE frase=?", (normalizar(frase),))

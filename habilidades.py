@@ -676,17 +676,25 @@ class Habilidades:
         return largo, corto
 
     def h_clima(self, v, a):
-        largo, _ = self.clima_texto(v)
+        try:
+            largo, _ = self.clima_texto(v)
+        except Exception as e:
+            log.info("Clima no disponible (%s)", e)
+            return ("info", f"[clima] No pude consultar el clima de '{v}' en este momento.")
         return ("info", f"[clima] {largo}" if largo else f"[clima] No encontré la ciudad '{v}'.")
 
     def h_noticias(self, v, a):
-        pais = self.cfg.get("pais_noticias", "PE")
-        base = "https://news.google.com/rss"
-        params = f"hl=es-419&gl={pais}&ceid={pais}:es-419"
-        url = f"{base}/search?q={urllib.parse.quote(v)}&{params}" if v else f"{base}?{params}"
-        xml = requests.get(url, headers=UA, timeout=8).content
-        items = ET.fromstring(xml).findall(".//item")[:6]
-        titulos = [re.sub(r"\s+-\s+[^-]+$", "", i.findtext("title", "")) + " (" + (i.findtext("source") or "") + ")" for i in items]
+        try:
+            pais = self.cfg.get("pais_noticias", "PE")
+            base = "https://news.google.com/rss"
+            params = f"hl=es-419&gl={pais}&ceid={pais}:es-419"
+            url = f"{base}/search?q={urllib.parse.quote(v)}&{params}" if v else f"{base}?{params}"
+            xml = requests.get(url, headers=UA, timeout=8).content
+            items = ET.fromstring(xml).findall(".//item")[:6]
+            titulos = [re.sub(r"\s+-\s+[^-]+$", "", i.findtext("title", "")) + " (" + (i.findtext("source") or "") + ")" for i in items]
+        except Exception as e:
+            log.info("Noticias no disponibles (%s)", e)
+            return ("info", "[noticias] No pude consultar las noticias en este momento.")
         if not titulos:
             return ("info", "[noticias] No encontré noticias.")
         return ("info", "[noticias] Titulares" + (f" sobre {v}" if v else "") + ":\n- " + "\n- ".join(titulos) +
@@ -694,9 +702,13 @@ class Habilidades:
 
     def h_wikipedia(self, v, a):
         api = "https://es.wikipedia.org/w/api.php"
-        r = requests.get(api, params={"action": "query", "list": "search", "srsearch": v, "format": "json", "srlimit": 1},
-                         headers=UA, timeout=8).json()
-        hits = r.get("query", {}).get("search", [])
+        try:
+            r = requests.get(api, params={"action": "query", "list": "search", "srsearch": v, "format": "json",
+                                          "srlimit": 1}, headers=UA, timeout=8).json()
+            hits = r.get("query", {}).get("search", [])
+        except Exception as e:
+            log.info("Wikipedia no disponible (%s)", e)
+            return ("info", f"[wikipedia] No pude consultar Wikipedia sobre '{v}'.")
         if not hits:
             return ("info", f"[wikipedia] Sin resultados para '{v}'.")
         try:
@@ -819,36 +831,46 @@ class Habilidades:
         n = normalizar(nombre or "") or "notas"
         n = {"tarea": "tareas", "pendientes": "tareas", "compra": "compras", "nota": "notas",
              "lista de compras": "compras", "lista de tareas": "tareas"}.get(n, n)
-        listas = self.n.alm_listas.datos
-        listas.setdefault(n, [])
-        return n, listas[n]
+        with self.n.alm_listas.lock:
+            listas = self.n.alm_listas.datos
+            listas.setdefault(n, [])
+            return n, listas[n]
 
     def h_anotar(self, v, a):
-        n, lista = self._lista(a.get("lista", "notas"))
-        lista.append(v)
-        self.n.alm_listas.guardar()
+        with self.n.alm_listas.lock:
+            n, lista = self._lista(a.get("lista", "notas"))
+            lista.append(v)
+            self.n.alm_listas.guardar()
 
     def h_leer_lista(self, v, a):
-        n, lista = self._lista(v or a.get("lista", "notas"))
-        return ("info", f"[lista {n}] " + ("vacía." if not lista else "; ".join(lista)))
+        with self.n.alm_listas.lock:
+            n, lista = self._lista(v or a.get("lista", "notas"))
+            elementos = list(lista)
+        return ("info", f"[lista {n}] " + ("vacía." if not elementos else "; ".join(elementos)))
 
     def h_quitar_de_lista(self, v, a):
-        n, lista = self._lista(a.get("lista", "tareas"))
-        cerca = difflib.get_close_matches(normalizar(v), [normalizar(x) for x in lista], n=1, cutoff=0.5)
-        if cerca:
-            lista.pop([normalizar(x) for x in lista].index(cerca[0]))
-            self.n.alm_listas.guardar()
-        else:
-            return ("decir", f"No encuentro eso en la lista de {n}.")
+        with self.n.alm_listas.lock:
+            n, lista = self._lista(a.get("lista", "tareas"))
+            cerca = difflib.get_close_matches(normalizar(v), [normalizar(x) for x in lista], n=1, cutoff=0.5)
+            if cerca:
+                lista.pop([normalizar(x) for x in lista].index(cerca[0]))
+                self.n.alm_listas.guardar()
+            else:
+                return ("decir", f"No encuentro eso en la lista de {n}.")
 
     def h_vaciar_lista(self, v, a):
         if not normalizar(v):
             return ("info", "[vaciar_lista] Falta indicar qué lista vaciar (notas, tareas o compras).")
-        n, lista = self._lista(v)
-        if not lista:
+        with self.n.alm_listas.lock:
+            n, lista = self._lista(v)
+            cantidad = len(lista)
+        if not cantidad:
             return ("decir", f"La lista de {n} ya está vacía.")
-        if self.n.confirmar(f"¿Borro los {len(lista)} elementos de la lista de {n}?"):
-            lista.clear(); self.n.alm_listas.guardar()
+        if self.n.confirmar(f"¿Borro los {cantidad} elementos de la lista de {n}?"):
+            with self.n.alm_listas.lock:
+                _, lista = self._lista(n)
+                lista.clear()
+                self.n.alm_listas.guardar()
             return ("decir", "Lista vaciada.")
         return ("decir", "Cancelado.")
 
@@ -874,6 +896,8 @@ class Habilidades:
     def h_whatsapp(self, v, a):
         import pyautogui
         contactos = self.cfg.get("contactos", {})
+        if not isinstance(contactos, dict):
+            contactos = {}
         claves = {normalizar(k): k for k in contactos}
         quien = normalizar(a.get("contacto", ""))
         clave = None
@@ -1081,7 +1105,8 @@ class Habilidades:
             pass
         hoy = [r for r in self.recordatorios.pendientes() if r["cuando"][:10] == ahora.date().isoformat()]
         partes.append("Recordatorios de hoy: " + ("; ".join(f"{r['texto']} a las {r['cuando'][11:16]}" for r in hoy) or "ninguno") + ".")
-        tareas = self.n.alm_listas.datos.get("tareas", [])
+        with self.n.alm_listas.lock:
+            tareas = list(self.n.alm_listas.datos.get("tareas", []))
         partes.append("Tareas pendientes: " + ("; ".join(tareas[:6]) or "ninguna") + ".")
         try:
             clase, noticias = self.h_noticias("", {})

@@ -40,6 +40,8 @@ class Oido:
 
     # ------------------------------------------------------------ micrófono
     def iniciar(self):
+        if self._stream is not None:
+            self.detener()
         import sounddevice as sd
         from audio import indice_microfono
         dispositivo = indice_microfono(self.cfg.get("microfono", ""))
@@ -59,6 +61,12 @@ class Oido:
                 return
             except Exception as e:
                 self.error = str(e)
+                if self._stream is not None:
+                    try:
+                        self._stream.close()
+                    except Exception:
+                        pass
+                    self._stream = None
                 log.error("No pude abrir el micrófono %s: %s", intento, e)
         raise RuntimeError(self.error)
 

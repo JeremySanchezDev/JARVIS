@@ -52,5 +52,8 @@ def desactivar():
             winreg.DeleteValue(k, NOMBRE)
         log.info("Inicio con Windows desactivado")
         return True
-    except OSError:
+    except FileNotFoundError:
         return True
+    except OSError as e:
+        log.warning("No pude desactivar el inicio con Windows: %s", e)
+        return False

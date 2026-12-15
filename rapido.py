@@ -86,7 +86,8 @@ class Reflejos:
         if not n:
             return None
         # 1) comandos aprendidos
-        aprendidos = self.comandos.datos
+        with self.comandos.lock:
+            aprendidos = dict(self.comandos.datos)
         if aprendidos:
             claves = {limpiar_muletillas(normalizar(k)): k for k in aprendidos}
             parecido = difflib.get_close_matches(limpiar_muletillas(n), list(claves), n=1, cutoff=0.86)

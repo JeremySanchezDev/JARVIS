@@ -414,7 +414,8 @@ class Jarvis:
             m = re.search(r"^(.+?): (-?\d+) °C, sensación -?\d+ °C, ([^,]+),", largo)
             if m:
                 partes.append(f"En {m.group(1)} hay {m.group(2)} grados, {m.group(3)}.")
-        hoy = [r for r in self.alm_recordatorios.datos if r["cuando"][:10] == ahora.date().isoformat()]
+        with self.alm_recordatorios.lock:
+            hoy = [r for r in self.alm_recordatorios.datos if r["cuando"][:10] == ahora.date().isoformat()]
         if hoy:
             partes.append(f"Tiene {len(hoy)} recordatorio{'s' if len(hoy) > 1 else ''} para hoy.")
         partes.append("Todos los sistemas en línea.")
@@ -423,15 +424,19 @@ class Jarvis:
     def _servidor_unico(self):
         """Si abres JARVIS otra vez, la segunda copia solo le avisa a esta que la llamaste."""
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.bind(("127.0.0.1", PUERTO_UNICO + 1))
-            s.listen(2)
-            while self.ejecutando:
-                c, _ = s.accept()
-                c.close()
-                self.activar()
-        except Exception:
-            pass
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", PUERTO_UNICO + 1))
+                s.listen(2)
+                s.settimeout(1.0)
+                while self.ejecutando:
+                    try:
+                        c, _ = s.accept()
+                    except socket.timeout:
+                        continue
+                    c.close()
+                    self.activar()
+        except Exception as e:
+            log.warning("No pude escuchar la instancia única: %s", e)
 
     # ================================================================ conversación
     def bucle(self):
@@ -631,7 +636,7 @@ class Jarvis:
         if infos:
             if self.cerebro.modelo and ronda < 2:
                 self.hud.estado("PROCESANDO", "Analizando resultados...")
-                return self.ejecutar_plan(self.cerebro.pensar("", resultados="\n\n".join(infos)), ronda + 1, dicho)
+                return self.ejecutar_plan(self.cerebro.pensar("", resultados="\n\n".join(infos)) or {}, ronda + 1, dicho)
             texto = re.sub(r"^\[[^\]]+\]\s*", "", infos[0])[:300]
             dicho.append(texto)
             self.decir(texto)
@@ -664,7 +669,8 @@ class Jarvis:
                 partes.append("temas que ya le enseñaste: " + ", ".join(temas))
         except Exception as e:
             log.warning("No pude leer la memoria: %s", e)
-        aprendidos = list(self.alm_comandos.datos)[:15]
+        with self.alm_comandos.lock:
+            aprendidos = list(self.alm_comandos.datos)[:15]
         if aprendidos:
             partes.append("comandos aprendidos (usa la acción rutina con su nombre): " + ", ".join(aprendidos))
         return " | ".join(partes)
@@ -696,7 +702,9 @@ class Jarvis:
         self.hud.estado("ESCUCHANDO", "Responde sí o no")
         r = normalizar(self.oido.escuchar(espera=7, limite=5) or "")
         palabras = r.split()
-        return bool(palabras) and palabras[0] != "no" and (any(p in SI for p in palabras) or r in SI)
+        negaciones = {"no", "nunca", "jamas", "cancelar", "cancela", "olvidalo"}
+        return (bool(palabras) and not any(p in negaciones for p in palabras)
+                and (any(p in SI for p in palabras) or r in SI))
 
     def sonar_recordatorio(self, texto):
         def _pitido():
@@ -742,12 +750,16 @@ class Jarvis:
         self.poner_modo("activo" if self.silencio else "silencio")
 
     def alternar_orbe(self):
-        self.hud.mostrar_orbe(not self.cfg.get("mostrar_orbe", True))
+        nuevo = not self.cfg.get("mostrar_orbe", True)
+        self.cfg["mostrar_orbe"] = nuevo
+        guardar_config(self.cfg)
+        self.hud.mostrar_orbe(nuevo)
 
     def recargar(self):
         nuevo = cargar_config()
-        self.cfg.clear()
         self.cfg.update(nuevo)
+        for clave in [k for k in self.cfg if k not in nuevo]:
+            self.cfg.pop(clave, None)
         self.cerebro.recargar_entrenamiento()
         self.hud.registrar("JARVIS", "Configuración y entrenamiento recargados.")
         self.hud.estado("EN ESPERA", "Configuración recargada")

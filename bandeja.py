@@ -9,7 +9,8 @@ def iniciar_bandeja(icono_ruta, opciones):
     try:
         import pystray
         from PIL import Image
-        imagen = Image.open(icono_ruta)
+        with Image.open(icono_ruta) as original:
+            imagen = original.copy()
         items = []
         for texto, fn in opciones:
             if texto == "-":
@@ -29,8 +30,10 @@ def iniciar_bandeja(icono_ruta, opciones):
 def iniciar_atajos(cfg, activar, callar):
     try:
         import keyboard
-        keyboard.add_hotkey(cfg.get("atajo_activar", "ctrl+alt+j"), lambda: threading.Thread(target=activar, daemon=True).start())
-        keyboard.add_hotkey(cfg.get("atajo_callar", "ctrl+alt+s"), callar)
-        log.info("Atajos: %s para hablar, %s para callar", cfg.get("atajo_activar"), cfg.get("atajo_callar"))
+        atajo_activar = cfg.get("atajo_activar", "ctrl+alt+j")
+        atajo_callar = cfg.get("atajo_callar", "ctrl+alt+s")
+        keyboard.add_hotkey(atajo_activar, lambda: threading.Thread(target=activar, daemon=True).start())
+        keyboard.add_hotkey(atajo_callar, callar)
+        log.info("Atajos: %s para hablar, %s para callar", atajo_activar, atajo_callar)
     except Exception as e:
         log.warning("Sin atajos de teclado: %s", e)

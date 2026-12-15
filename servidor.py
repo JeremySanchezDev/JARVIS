@@ -77,6 +77,7 @@ class Enlace:
         self.bloqueado_hasta = 0.0
         self.pin_lock = threading.Lock()     # protege el PIN y el contador de intentos
         self.lock = threading.Lock()        # una orden remota a la vez
+        self.tunel_lock = threading.RLock()  # enciende/apaga el túnel sin carreras
         self.activo = False
         self.tunel = None
         self.servidor = None
@@ -96,26 +97,28 @@ class Enlace:
 
     def aplicar_acceso_remoto(self):
         """Enciende o apaga el túnel de Cloudflare según la configuración (sin reiniciar JARVIS)."""
-        quiere = bool(self.n.cfg.get("acceso_remoto", True))
-        if quiere and self.tunel is None and self.activo:
-            self.tunel = tun.Tunel(PUERTO, al_cambiar=self._url_nueva, progreso=self.n.hud.progreso)
-            self.tunel.iniciar()
-        elif not quiere and self.tunel is not None:
-            try:
-                self.tunel.detener()
-            except Exception:
-                pass
-            self.tunel = None
+        with self.tunel_lock:
+            quiere = bool(self.n.cfg.get("acceso_remoto", True))
+            if quiere and self.tunel is None and self.activo:
+                self.tunel = tun.Tunel(PUERTO, al_cambiar=self._url_nueva, progreso=self.n.hud.progreso)
+                self.tunel.iniciar()
+            elif not quiere and self.tunel is not None:
+                try:
+                    self.tunel.detener()
+                except Exception:
+                    pass
+                self.tunel = None
 
     def detener(self):
         """Cierra el servidor y el túnel (si no, cloudflared queda vivo ocupando ~35 MB)."""
         self.activo = False
-        try:
-            if self.tunel:
-                self.tunel.detener()
-        except Exception:
-            pass
-        self.tunel = None
+        with self.tunel_lock:
+            try:
+                if self.tunel:
+                    self.tunel.detener()
+            except Exception:
+                pass
+            self.tunel = None
         try:
             if self.servidor:
                 self.servidor.shutdown()
@@ -147,7 +150,8 @@ class Enlace:
         self.n.hud.registrar("JARVIS", "Acceso desde internet listo.")
 
     def url_remota(self):
-        return self.tunel.url if self.tunel else None
+        with self.tunel_lock:
+            return self.tunel.url if self.tunel else None
 
     def _responder_descubrimiento(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -233,8 +237,9 @@ class Enlace:
         import psutil
         n = self.n
         bat = psutil.sensors_battery()
+        porcentaje = round(bat.percent) if bat and bat.percent is not None else None
         datos = {"pc": socket.gethostname(), "version": VERSION, "cpu": psutil.cpu_percent(interval=0.2),
-                 "ram": psutil.virtual_memory().percent, "bateria": round(bat.percent) if bat else None,
+                 "ram": psutil.virtual_memory().percent, "bateria": porcentaje,
                  "cargando": bool(bat.power_plugged) if bat else None, "silencio": n.silencio,
                  "clima": getattr(n, "clima_largo", None), "volumen": None, "nucleo": None,
                  "voz": n.voz.nombre() if n.voz else n.cfg.get("voz"), "velocidad_voz": n.cfg.get("velocidad_voz"), "tono_voz": n.cfg.get("tono_voz")}
@@ -313,7 +318,12 @@ class Enlace:
                         return self._json(200, enlace.estado())
                     if url.path == "/api/pantalla":
                         q = parse_qs(url.query)
-                        datos = enlace.pantalla(int(q.get("ancho", [1000])[0]), int(q.get("calidad", [60])[0]))
+                        try:
+                            ancho = max(240, min(2560, int(q.get("ancho", [1000])[0])))
+                            calidad = max(20, min(90, int(q.get("calidad", [60])[0])))
+                        except (TypeError, ValueError):
+                            ancho, calidad = 1000, 60
+                        datos = enlace.pantalla(ancho, calidad)
                         self.send_response(200)
                         self.send_header("Content-Type", "image/jpeg")
                         self.send_header("Content-Length", str(len(datos)))

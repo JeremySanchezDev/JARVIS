@@ -208,7 +208,10 @@ class Voz:
             todos = glob.glob(os.path.join(CACHE, "*.mp3"))
             if len(todos) > CACHE_MAX_ARCHIVOS:
                 for viejo in sorted(todos, key=os.path.getmtime)[: len(todos) - CACHE_MAX_ARCHIVOS]:
-                    os.remove(viejo)
+                    try:
+                        os.remove(viejo)
+                    except OSError:
+                        pass
         except OSError as e:
             log.info("No pude guardar la frase en caché: %s", e)
 

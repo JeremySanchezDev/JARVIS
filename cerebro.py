@@ -270,7 +270,8 @@ class Cerebro:
         try:
             r = requests.get(GROQ + "/models", headers={"Authorization": f"Bearer {clave}"}, timeout=10)
             if r.status_code == 200:
-                datos = r.json().get("data", []) if isinstance(r.json(), dict) else []
+                cuerpo = r.json()
+                datos = cuerpo.get("data", []) if isinstance(cuerpo, dict) else []
                 return [m.get("id", "") for m in datos if m.get("active", True) is not False and m.get("id")], "Clave válida"
             if r.status_code in (401, 403):
                 return None, "Groq rechazó la clave. Cópiala de nuevo"
@@ -521,8 +522,9 @@ class Cerebro:
             else:
                 contenidos.append({"role": rol, "parts": [{"text": m["content"]}]})
         if imagen_png:
-            contenidos[-1]["parts"].append({"inline_data": {"mime_type": "image/png",
-                                                            "data": base64.b64encode(open(imagen_png, "rb").read()).decode()}})
+            with open(imagen_png, "rb") as f:
+                imagen = base64.b64encode(f.read()).decode()
+            contenidos[-1]["parts"].append({"inline_data": {"mime_type": "image/png", "data": imagen}})
         config = {"temperature": float(self.cfg.get("temperatura", 0.4)), "maxOutputTokens": 800}
         if not imagen_png:
             config["responseMimeType"] = "application/json"
@@ -669,13 +671,15 @@ class Cerebro:
             return None
         if not any(m.split(":")[0] == modelo.split(":")[0] for m in self.modelos_instalados()):
             return None
-        img = base64.b64encode(open(imagen_png, "rb").read()).decode()
+        with open(imagen_png, "rb") as f:
+            img = base64.b64encode(f.read()).decode()
         prompt = "Describe in detail what is visible on this computer screen: apps, windows, text and important content."
         if pregunta:
             prompt += " Then answer this question: " + pregunta
         try:
             r = requests.post(OLLAMA + "/api/generate", json={"model": modelo, "prompt": prompt, "images": [img],
                                                               "stream": False}, timeout=180)
+            r.raise_for_status()
             return r.json().get("response", "").strip()
         except Exception as e:
             log.error("Error de visión: %s", e)

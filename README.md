@@ -2,7 +2,7 @@
 
 <img src="docs/icono.png" width="140" alt="Reactor de JARVIS">
 
-# J.A.R.V.I.S. 2.10
+# J.A.R.V.I.S. 2.11
 
 **Just A Rather Very Intelligent System** — mi asistente de voz para Windows inspirado en Iron Man · Hecho por **Jeremy** ([@JeremySanchezDev](https://github.com/JeremySanchezDev))
 
@@ -196,9 +196,9 @@ JARVIS aprende mientras hablamos y todo queda en `%APPDATA%\JARVIS\jarvis.db` (S
 
 El JARVIS instalado (el `.exe`) se actualiza solo desde **tus** Releases de GitHub:
 
-1. Sube el número en `config.py`: `VERSION = "2.10"`.
+1. Sube el número en `config.py`: `VERSION = "2.11"`.
 2. `git push` a la rama `main`.
-3. GitHub Actions (`.github/workflows/compilar.yml`) compila, pasa la autoprueba y publica el release `v2.10` con `JARVIS_Setup.exe` (la versión del instalador se sincroniza sola desde `config.py`).
+3. GitHub Actions (`.github/workflows/compilar.yml`) compila, pasa la autoprueba y publica el release `v2.11` con `JARVIS_Setup.exe` (la versión del instalador se sincroniza sola desde `config.py`).
 4. El JARVIS instalado lo detecta, avisa y se instala solo (o dile *"Jarvis, actualízate"*).
 
 Requiere que `REPO` en `actualizador.py` apunte a tu repositorio (`JeremySanchezDev/JARVIS`).

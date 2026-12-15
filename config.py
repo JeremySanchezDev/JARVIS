@@ -3,7 +3,7 @@
 import os, sys, json, copy, threading, logging, unicodedata
 from logging.handlers import RotatingFileHandler
 
-VERSION = "2.10"
+VERSION = "2.11"
 
 # Carpeta del programa (funciona también dentro del .exe)
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -127,8 +127,9 @@ def guardar_config(cfg):
     archivo = ruta("config.json")
     tmp = archivo + ".tmp"
     with _GUARDAR_LOCK:
+        datos = copy.deepcopy(cfg)
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            json.dump(datos, f, ensure_ascii=False, indent=2)
         os.replace(tmp, archivo)
 
 

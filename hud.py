@@ -340,7 +340,7 @@ class HUD:
             import os
             self.stats["DISCO"] = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/").percent
             b = psutil.sensors_battery()
-            self.stats["BATERÍA"] = b.percent if b else None
+            self.stats["BATERÍA"] = b.percent if b and b.percent is not None else None
         except Exception:
             pass
 

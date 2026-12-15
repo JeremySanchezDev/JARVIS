@@ -68,6 +68,7 @@ class Tunel:
         self.proceso = None
         self.activo = False
         self.parar = False
+        self._parar_evt = threading.Event()
         self.canal = Almacen("canal.json", {})
         if not self.canal.datos.get("id"):
             self.canal.datos = {"id": secrets.token_hex(16), "clave": base64.b64encode(secrets.token_bytes(32)).decode()}
@@ -91,28 +92,45 @@ class Tunel:
 
     def descargar(self):
         destino = os.path.join(DATOS, "cloudflared.exe")
+        parte = destino + ".part"
         log.info("Descargando cloudflared para el acceso remoto...")
         try:
             with requests.get(CLOUDFLARED_URL, stream=True, timeout=(10, 120)) as r:
                 r.raise_for_status()
-                total = int(r.headers.get("Content-Length") or 0)
+                cabecera = str(r.headers.get("Content-Length") or "")
+                total = int(cabecera) if cabecera.isdigit() else 0
                 hecho = 0
-                with open(destino + ".tmp", "wb") as f:
+                with open(parte, "wb") as f:
                     for trozo in r.iter_content(256 * 1024):
+                        if not trozo:
+                            continue
+                        if self.parar:
+                            raise RuntimeError("descarga cancelada")
                         f.write(trozo)
                         hecho += len(trozo)
                         if self.progreso and total:
                             self.progreso(hecho / total, "DESCARGANDO ACCESO REMOTO")
-            os.replace(destino + ".tmp", destino)
+            if total and hecho != total:
+                raise IOError(f"Descarga incompleta ({hecho} de {total} bytes)")
+            with open(parte, "rb") as f:
+                if f.read(2) != b"MZ":
+                    raise IOError("El archivo descargado no es un ejecutable válido")
+            os.replace(parte, destino)
             return destino
         except Exception as e:
             log.error("No pude descargar cloudflared: %s", e)
+            try:
+                os.remove(parte)
+            except OSError:
+                pass
             return None
         finally:
             if self.progreso:
                 self.progreso(None, "")
 
     def iniciar(self):
+        self.parar = False
+        self._parar_evt.clear()
         self._matar_huerfanos()
         threading.Thread(target=self._vigilar, daemon=True).start()
 
@@ -138,8 +156,10 @@ class Tunel:
         while not self.parar:
             exe = self.ejecutable() or (self.descargar() if ES_WINDOWS else None)
             if not exe:
-                log.warning("Acceso remoto no disponible (falta cloudflared)")
-                return
+                log.warning("Acceso remoto no disponible (falta cloudflared); reintento en 60 s")
+                if self._parar_evt.wait(60):
+                    break
+                continue
             self.activo = True
             inicio = time.time()
             if self.parar:
@@ -151,16 +171,19 @@ class Tunel:
             # si se cayó, se reintenta con espera creciente (máx. 5 min)
             espera = 5 if time.time() - inicio > 600 else min(espera * 2, 300)
             log.warning("El túnel se cerró; reintento en %s s", espera)
-            time.sleep(espera)
+            if self._parar_evt.wait(espera):
+                break
 
     def _ejecutar(self, exe):
+        if self.parar:
+            return
         cmd = [exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.puerto}"]
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                     encoding="utf-8", errors="ignore", creationflags=SIN_VENTANA)
         except Exception as e:
             log.error("No pude iniciar cloudflared: %s", e)
-            time.sleep(30)
+            self._parar_evt.wait(30)
             return
         self.proceso = proc
         try:
@@ -199,9 +222,8 @@ class Tunel:
                 ok = False
             espera = 6 * 360 if ok else 60      # si falla (sin red al arrancar), reintentar en un minuto
             for _ in range(espera // 10):
-                if self.url != url:
+                if self._parar_evt.wait(10) or self.url != url:
                     return
-                time.sleep(10)
 
     def anunciar_codigo(self, codigo, extra):
         """Publica (cifrado con el código) cómo encontrar esta PC, para que el celular se vincule desde donde sea."""
@@ -211,6 +233,7 @@ class Tunel:
 
     def detener(self):
         self.parar = True
+        self._parar_evt.set()
         proc = self.proceso
         try:
             if proc and proc.poll() is None:

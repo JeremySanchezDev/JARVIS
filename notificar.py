@@ -11,8 +11,11 @@ def notificar(titulo, mensaje, url=None):
     def _mostrar():
         try:
             from winotify import Notification, audio
-            n = Notification(app_id="J.A.R.V.I.S.", title=titulo, msg=mensaje[:250], icon=ICONO, duration="short")
-            n.set_audio(audio.Reminder, loop=False)
+            n = Notification(app_id="J.A.R.V.I.S.", title=str(titulo), msg=str(mensaje)[:250], icon=ICONO, duration="short")
+            try:
+                n.set_audio(audio.Reminder, loop=False)
+            except Exception:
+                pass
             if url:
                 n.add_actions(label="Abrir", launch=url)
             n.show()
